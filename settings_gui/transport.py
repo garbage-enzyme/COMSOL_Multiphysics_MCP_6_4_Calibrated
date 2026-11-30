@@ -15,6 +15,7 @@ import re
 import subprocess
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -23,6 +24,7 @@ from comsol_mcp.settings import (
     SETTINGS_SCHEMA,
     SETTINGS_VERSION,
     SettingsError,
+    empty_shim_source,
     is_concrete_runtime_path,
     normalize_settings_document,
 )
@@ -296,11 +298,21 @@ def plan_switch(
     if mode == "shim":
         if binary is None or not binary.ok:
             raise SwitchRefused("binary_unverified", binary.reason_code if binary else "")
+        # The confirmation verified that the program has exactly the SHA-256
+        # the user entered. That is where the trusted value came from, so the
+        # switch records it. A later check against a project release replaces
+        # this record.
         planned["shim_binary"] = {
             "path": binary.path,
             "sha256": binary.sha256,
             "version": binary.version,
             "platform": binary.platform,
+            "source": {
+                **empty_shim_source(),
+                "kind": "manual",
+                "digest": binary.sha256,
+                "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            },
         }
         runtime = planned.get("runtime")
         if not isinstance(runtime, dict):

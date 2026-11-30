@@ -352,6 +352,58 @@ FIELDS = (
         True,
         help_id="Target triple the verified shim binary reports. Set by the switch confirmation.",
     ),
+    FieldDescriptor(
+        "python.executable",
+        "transport",
+        "file",
+        True,
+        help_id=(
+            "Python interpreter that runs the server. The standalone launcher starts it. "
+            "Leave it empty only when the client launch command names the interpreter."
+        ),
+    ),
+    FieldDescriptor(
+        "shim_binary.source.kind",
+        "transport",
+        "text",
+        True,
+        help_id="Where the trusted SHA-256 came from: a project release or a manual import.",
+    ),
+    FieldDescriptor(
+        "shim_binary.source.repository",
+        "transport",
+        "text",
+        True,
+        help_id="Repository that published the release.",
+    ),
+    FieldDescriptor(
+        "shim_binary.source.tag",
+        "transport",
+        "text",
+        True,
+        help_id="Release tag that published the asset.",
+    ),
+    FieldDescriptor(
+        "shim_binary.source.asset",
+        "transport",
+        "text",
+        True,
+        help_id="Name of the release asset the SHA-256 belongs to.",
+    ),
+    FieldDescriptor(
+        "shim_binary.source.digest",
+        "transport",
+        "text",
+        True,
+        help_id="Digest the source published. It equals the expected SHA-256.",
+    ),
+    FieldDescriptor(
+        "shim_binary.source.verified_at",
+        "transport",
+        "text",
+        True,
+        help_id="When the source was last verified.",
+    ),
 )
 FIELD_BY_KEY = {field.key: field for field in FIELDS}
 # Keys whose widgets the transport tab builds by hand.
@@ -363,6 +415,13 @@ CUSTOM_TAB_KEYS = {
     "shim_binary.sha256",
     "shim_binary.version",
     "shim_binary.platform",
+    "python.executable",
+    "shim_binary.source.kind",
+    "shim_binary.source.repository",
+    "shim_binary.source.tag",
+    "shim_binary.source.asset",
+    "shim_binary.source.digest",
+    "shim_binary.source.verified_at",
 }
 
 # Human-readable field titles (batch I*). The key appears in grey at the

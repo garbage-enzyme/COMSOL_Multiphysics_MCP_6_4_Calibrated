@@ -452,6 +452,27 @@ msgstr ""
 msgid "Target triple the verified shim binary reports. Set by the switch confirmation."
 msgstr ""
 
+msgid "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
+msgstr ""
+
+msgid "Where the trusted SHA-256 came from: a project release or a manual import."
+msgstr ""
+
+msgid "Repository that published the release."
+msgstr ""
+
+msgid "Release tag that published the asset."
+msgstr ""
+
+msgid "Name of the release asset the SHA-256 belongs to."
+msgstr ""
+
+msgid "Digest the source published. It equals the expected SHA-256."
+msgstr ""
+
+msgid "When the source was last verified."
+msgstr ""
+
 msgid "Enter a valid absolute path or clear this setting."
 msgstr ""
 

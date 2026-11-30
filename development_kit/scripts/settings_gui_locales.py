@@ -158,6 +158,16 @@ ZH_CN = {
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.": "shim 二进制的预期 SHA-256。transport 为 'shim' 时必需。",
     "Version the verified shim binary reports. Set by the switch confirmation.": "已验证的 shim 独立程序报告的版本。由切换确认写入。",
     "Target triple the verified shim binary reports. Set by the switch confirmation.": "已验证的 shim 独立程序报告的目标平台三元组。由切换确认写入。",
+    (
+        "Python interpreter that runs the server. The standalone launcher starts it. "
+        "Leave it empty only when the client launch command names the interpreter."
+    ): "运行服务器的 Python 解释器。独立启动器通过它启动服务器。仅当客户端启动命令已写明解释器时才可留空。",
+    "Where the trusted SHA-256 came from: a project release or a manual import.": "受信任的 SHA-256 的来源：项目发布版本或手动导入。",
+    "Repository that published the release.": "发布该版本的仓库。",
+    "Release tag that published the asset.": "发布该文件的版本标签。",
+    "Name of the release asset the SHA-256 belongs to.": "该 SHA-256 对应的发布文件名。",
+    "Digest the source published. It equals the expected SHA-256.": "来源公布的摘要。它等于预期的 SHA-256。",
+    "When the source was last verified.": "上次核实来源的时间。",
     "Enter a valid absolute path or clear this setting.": "请输入有效的绝对路径，或清空此项。",
     "Enter an ASCII-only full path, or leave this setting empty.": "请输入仅含 ASCII 字符的完整路径，或将此项留空。",
     "Enter a valid absolute path.": "请输入有效的绝对路径。",
@@ -366,6 +376,16 @@ ZH_TW = {
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.": "shim 二進位的預期 SHA-256。transport 為 'shim' 時必需。",
     "Version the verified shim binary reports. Set by the switch confirmation.": "已驗證的 shim 獨立程式回報的版本。由切換確認寫入。",
     "Target triple the verified shim binary reports. Set by the switch confirmation.": "已驗證的 shim 獨立程式回報的目標平台三元組。由切換確認寫入。",
+    (
+        "Python interpreter that runs the server. The standalone launcher starts it. "
+        "Leave it empty only when the client launch command names the interpreter."
+    ): "執行伺服器的 Python 直譯器。獨立啟動器透過它啟動伺服器。僅當用戶端啟動命令已寫明直譯器時才可留空。",
+    "Where the trusted SHA-256 came from: a project release or a manual import.": "受信任的 SHA-256 的來源：專案發布版本或手動匯入。",
+    "Repository that published the release.": "發布該版本的儲存庫。",
+    "Release tag that published the asset.": "發布該檔案的版本標籤。",
+    "Name of the release asset the SHA-256 belongs to.": "該 SHA-256 對應的發布檔名。",
+    "Digest the source published. It equals the expected SHA-256.": "來源公布的摘要。它等於預期的 SHA-256。",
+    "When the source was last verified.": "上次核實來源的時間。",
     "Enter a valid absolute path or clear this setting.": "請輸入有效的絕對路徑，或清除此項。",
     "Enter an ASCII-only full path, or leave this setting empty.": "請輸入僅含 ASCII 字元的完整路徑，或將此項留空。",
     "Enter a valid absolute path.": "請輸入有效的絕對路徑。",

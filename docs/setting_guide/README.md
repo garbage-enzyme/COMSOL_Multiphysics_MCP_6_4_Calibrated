@@ -180,12 +180,19 @@ the GUI before save and by backend validation when JSON is edited directly.
 | Key | Default | Meaning and accepted values |
 | --- | --- | --- |
 | `schema_name` | `"comsol_mcp.settings"` | Read-only schema identity. Must match exactly. |
-| `schema_version` | `"1.4.0"` | New writes use `1.4.0`. `1.0.0`, `1.1.0`, `1.2.0`, and `1.3.0` are read and migrated in memory. |
+| `schema_version` | `"1.5.0"` | New writes use `1.5.0`. `1.0.0`, `1.1.0`, `1.2.0`, `1.3.0`, and `1.4.0` are read and migrated in memory. |
 | `transport` | `"python"` | `"python"` or `"shim"`. One value, never two enabled booleans. `"shim"` requires `shim_binary.path`, `shim_binary.sha256`, `shim_binary.version` and `shim_binary.platform` to identify the exact binary. |
 | `shim_binary.path` | `null` | Absolute path to the shim binary. Required when `transport` is `"shim"`. |
 | `shim_binary.sha256` | `null` | Expected SHA-256 of the shim binary. Required when `transport` is `"shim"`. |
 | `shim_binary.version` | `null` | Version the shim binary reports for `--version`. Required when `transport` is `"shim"`; the switch confirmation fills it after verification. |
 | `shim_binary.platform` | `null` | Target triple the shim binary reports for `--version`, for example `x86_64-pc-windows-msvc`. Required when `transport` is `"shim"`. |
+| `shim_binary.source.kind` | `null` | Where `shim_binary.sha256` came from: `"github_release"` for a project release or `"manual"` for a SHA-256 the user entered. `null` records no source. The switch confirmation writes `"manual"`. |
+| `shim_binary.source.repository` | `null` | Repository that published the release. Required when `shim_binary.source.kind` is `"github_release"`. |
+| `shim_binary.source.tag` | `null` | Release tag that published the asset. Required when `shim_binary.source.kind` is `"github_release"`. |
+| `shim_binary.source.asset` | `null` | Name of the release asset the SHA-256 belongs to. Required when `shim_binary.source.kind` is `"github_release"`. |
+| `shim_binary.source.digest` | `null` | Digest the source published. It equals `shim_binary.sha256`. The loader clears a different value and reports it in `settings_errors`. |
+| `shim_binary.source.verified_at` | `null` | UTC time of the last verification in ISO 8601 format, for example `2026-11-16T09:41:07+00:00`. |
+| `python.executable` | `null` | Absolute path of the Python interpreter that runs the server. Use one literal path without environment references or `~`. Leave it empty only when the client launch command names the interpreter. |
 | `gui.language` | `"zh-cn"` | `"en"`, `"zh-cn"`, or `"zh-tw"`. |
 | `gui.scale` | `"system"` | `"system"`, `"100"`, `"125"`, `"150"`, or `"200"`. The GUI displays the numeric choices as percentages. |
 

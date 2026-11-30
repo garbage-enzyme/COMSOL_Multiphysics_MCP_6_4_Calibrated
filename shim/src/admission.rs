@@ -41,7 +41,10 @@ const READABLE_VERSIONS: [&str; 2] = ["1.0.0", SCHEMA_VERSION];
 pub const LOCK_FILE: &str = "host_admission.lock";
 const SOLVER_LEASE_FILE: &str = "solver_owner.json";
 const SETTINGS_SCHEMA: &str = "comsol_mcp.settings";
-const SETTINGS_VERSION: &str = "1.4.0";
+const SETTINGS_VERSION: &str = "1.5.0";
+// A 1.4.0 document names neither the Python implementation nor a provenance
+// of the SHA-256. Shim transport reads it unchanged.
+const READABLE_SETTINGS_VERSIONS: [&str; 2] = ["1.4.0", SETTINGS_VERSION];
 const CREATE_TIME_TOLERANCE_SECONDS: f64 = 0.05;
 const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
 const MAX_JOB_DIRECTORIES: usize = 4096;
@@ -439,14 +442,15 @@ pub fn startup() -> Result<Startup, Refusal> {
         );
     }
     let source = settings_path.display();
+    let declared_version = settings.get("schema_version").and_then(Value::as_str);
     if settings.get("schema_name").and_then(Value::as_str) != Some(SETTINGS_SCHEMA)
-        || settings.get("schema_version").and_then(Value::as_str) != Some(SETTINGS_VERSION)
+        || !declared_version.is_some_and(|version| READABLE_SETTINGS_VERSIONS.contains(&version))
     {
         return refusal(
             "transport_setting_invalid",
             format!(
-                "settings {source} must declare {SETTINGS_SCHEMA} {SETTINGS_VERSION} \
-                 for shim transport"
+                "settings {source} must declare {SETTINGS_SCHEMA} {} for shim transport",
+                READABLE_SETTINGS_VERSIONS.join(" or ")
             ),
         );
     }

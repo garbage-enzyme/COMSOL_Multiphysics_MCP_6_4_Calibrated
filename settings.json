@@ -1,6 +1,6 @@
 {
   "schema_name": "comsol_mcp.settings",
-  "schema_version": "1.4.0",
+  "schema_version": "1.5.0",
   "profile": {
     "name": "core"
   },
@@ -59,7 +59,18 @@
     "path": null,
     "sha256": null,
     "version": null,
-    "platform": null
+    "platform": null,
+    "source": {
+      "kind": null,
+      "repository": null,
+      "tag": null,
+      "asset": null,
+      "digest": null,
+      "verified_at": null
+    }
+  },
+  "python": {
+    "executable": null
   },
   "gui": {
     "language": "zh-cn",

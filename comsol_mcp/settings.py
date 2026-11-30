@@ -15,8 +15,15 @@ from comsol_mcp.durable import canonical_sha256_v1, read_file_bytes_bounded
 
 SETTINGS_PATH_ENV = "COMSOL_MCP_SETTINGS_PATH"
 SETTINGS_SCHEMA = "comsol_mcp.settings"
-SETTINGS_VERSION = "1.4.0"
-SETTINGS_READABLE_VERSIONS = ("1.0.0", "1.1.0", "1.2.0", "1.3.0", SETTINGS_VERSION)
+SETTINGS_VERSION = "1.5.0"
+SETTINGS_READABLE_VERSIONS = (
+    "1.0.0",
+    "1.1.0",
+    "1.2.0",
+    "1.3.0",
+    "1.4.0",
+    SETTINGS_VERSION,
+)
 MAX_SETTINGS_BYTES = 64 * 1024
 LOCALAPPDATA_ENV = "LOCALAPPDATA"
 PROGRAMDATA_ENV = "PROGRAMDATA"
@@ -104,7 +111,26 @@ _DEFAULT_SETTINGS: dict[str, Any] = {
     # direct Python entry point; "shim" opts into the Rust launcher and
     # requires a validated binary identity in the shim_binary section.
     "transport": "python",
-    "shim_binary": {"path": None, "sha256": None, "version": None, "platform": None},
+    "shim_binary": {
+        "path": None,
+        "sha256": None,
+        "version": None,
+        "platform": None,
+        # Where the trusted SHA-256 came from (1.5.0): a project release or
+        # a user-attested manual import. Every field is empty when the
+        # identity predates provenance recording. The shape never changes.
+        "source": {
+            "kind": None,
+            "repository": None,
+            "tag": None,
+            "asset": None,
+            "digest": None,
+            "verified_at": None,
+        },
+    },
+    # The Python implementation of the server. The standalone launcher
+    # starts it for "python" transport and as the worker for "shim" transport.
+    "python": {"executable": None},
     "gui": {"language": "zh-cn", "scale": "system"},
 }
 
@@ -333,19 +359,24 @@ def _parse_shim_path(value: Any) -> str | None:
     return value
 
 
-def _parse_shim_sha256(value: Any) -> str | None:
-    if value is None:
-        return None
+def _parse_digest(value: Any, location: str) -> str:
+    """Return one SHA-256 digest as 64 lowercase hex characters."""
     if (
         not isinstance(value, str)
         or len(value) != 64
         or not all(character in "0123456789abcdef" for character in value.casefold())
     ):
         raise SettingsError(
-            "settings.shim_binary.sha256 must be 64 lowercase hex characters",
+            f"{location} must be 64 lowercase hex characters",
             reason_code="settings_value_invalid",
         )
     return value.casefold()
+
+
+def _parse_shim_sha256(value: Any) -> str | None:
+    if value is None:
+        return None
+    return _parse_digest(value, "settings.shim_binary.sha256")
 
 
 _SHIM_VERSION_PATTERN = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?")
@@ -377,6 +408,109 @@ def _parse_shim_platform(value: Any) -> str | None:
     ):
         raise SettingsError(
             "settings.shim_binary.platform must be a target triple such as x86_64-pc-windows-msvc",
+            reason_code="settings_value_invalid",
+        )
+    return value
+
+
+SHIM_SOURCE_KINDS = ("github_release", "manual")
+SHIM_SOURCE_FIELDS = ("kind", "repository", "tag", "asset", "digest", "verified_at")
+_SHIM_SOURCE_TEXT_LIMIT = 256
+
+
+def empty_shim_source() -> dict[str, str | None]:
+    """Return the provenance of a SHA-256 that records where none came from."""
+    return {name: None for name in SHIM_SOURCE_FIELDS}
+
+
+def _parse_shim_source(value: Any) -> dict[str, str | None]:
+    """Return where the trusted shim SHA-256 came from.
+
+    The result has one entry per field in every case. A document without a
+    provenance and a document with one therefore have the same shape.
+    """
+    location = "settings.shim_binary.source"
+    if value is None:
+        return empty_shim_source()
+    if not isinstance(value, dict):
+        raise SettingsError(
+            f"{location} must be a JSON object or null",
+            reason_code="settings_value_invalid",
+        )
+    unknown = sorted(
+        key for key in value if not _is_comment_key(key) and key not in SHIM_SOURCE_FIELDS
+    )
+    if unknown:
+        raise SettingsError(
+            f"{location} has unknown fields {unknown}", reason_code="settings_unknown_field"
+        )
+    source = empty_shim_source()
+    for name in SHIM_SOURCE_FIELDS:
+        item = value.get(name)
+        if item is None:
+            continue
+        if (
+            not isinstance(item, str)
+            or not item.strip()
+            or len(item) > _SHIM_SOURCE_TEXT_LIMIT
+            or any(ord(character) < 32 for character in item)
+        ):
+            raise SettingsError(
+                f"{location}.{name} must be a non-empty string or null",
+                reason_code="settings_value_invalid",
+            )
+        source[name] = item.strip()
+    kind = source["kind"]
+    if kind is not None and kind not in SHIM_SOURCE_KINDS:
+        raise SettingsError(
+            f"{location}.kind must be one of {list(SHIM_SOURCE_KINDS)}",
+            reason_code="settings_value_invalid",
+        )
+    if kind is None and any(source[name] is not None for name in SHIM_SOURCE_FIELDS[1:]):
+        raise SettingsError(
+            f"{location}.kind is required when the source records other fields",
+            reason_code="settings_value_invalid",
+        )
+    if kind == "github_release" and any(
+        source[name] is None for name in ("repository", "tag", "asset")
+    ):
+        raise SettingsError(
+            f"{location} with kind 'github_release' requires repository, tag and asset",
+            reason_code="settings_value_invalid",
+        )
+    if source["digest"] is not None:
+        source["digest"] = _parse_digest(source["digest"], f"{location}.digest")
+    return source
+
+
+def _parse_python_executable(value: Any) -> str | None:
+    """Return one literal absolute path, or None.
+
+    The standalone launcher reads this value without Python, so it cannot
+    expand an environment reference or a home-directory shorthand. The
+    Settings GUI records the interpreter it runs on as a literal path.
+    """
+    location = "settings.python.executable"
+    if value is None:
+        return None
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value != value.strip()
+        or any(ord(character) < 32 for character in value)
+        or "%" in value
+        or value.startswith("~")
+    ):
+        raise SettingsError(
+            f"{location} must be one literal absolute path without environment "
+            "references, or null",
+            reason_code="settings_value_invalid",
+        )
+    from pathlib import Path
+
+    if not Path(value).is_absolute():
+        raise SettingsError(
+            f"{location} must be an absolute path",
             reason_code="settings_value_invalid",
         )
     return value
@@ -932,6 +1066,26 @@ def _normalize(
         parser=_parse_shim_platform,
         errors=errors,
     )
+    shim_source = _read_value(
+        shim_binary["source"],
+        location="settings.shim_binary.source",
+        default=defaults["shim_binary"]["source"],
+        parser=_parse_shim_source,
+        errors=errors,
+    )
+    python = _object(
+        top["python"],
+        location="settings.python",
+        defaults=defaults["python"],
+        errors=errors,
+    )
+    python_executable = _read_value(
+        python["executable"],
+        location="settings.python.executable",
+        default=defaults["python"]["executable"],
+        parser=_parse_python_executable,
+        errors=errors,
+    )
     transport = _read_value(
         top["transport"],
         location="settings.transport",
@@ -939,6 +1093,26 @@ def _normalize(
         parser=_parse_transport,
         errors=errors,
     )
+    # The provenance describes one digest. When the selected SHA-256 is another
+    # digest, the provenance no longer says where the selection came from, so
+    # it is cleared and reported instead of staying beside a value it does not
+    # describe. The binary identity itself (path, SHA-256, version, platform)
+    # stays as selected.
+    if (
+        shim_source["digest"] is not None
+        and shim_sha256 is not None
+        and shim_source["digest"] != shim_sha256
+    ):
+        _record_error(
+            errors,
+            "settings.shim_binary.source.digest",
+            SettingsError(
+                "settings.shim_binary.source.digest must equal settings.shim_binary.sha256; "
+                "the recorded provenance was cleared",
+                reason_code="settings_value_invalid",
+            ),
+        )
+        shim_source = empty_shim_source()
     if transport == "shim" and (
         shim_path is None or shim_sha256 is None or shim_version is None or shim_platform is None
     ):
@@ -990,7 +1164,9 @@ def _normalize(
             "sha256": shim_sha256,
             "version": shim_version,
             "platform": shim_platform,
+            "source": shim_source,
         },
+        "python": {"executable": python_executable},
         "gui": {"language": language, "scale": scale},
     }
 

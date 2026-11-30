@@ -711,11 +711,22 @@ def _scenario_transport_saves_configured_mode_only() -> None:
         assert len(store.saved) == 1
         saved = store.saved[0]
         assert saved["transport"] == "shim"
-        assert saved["shim_binary"] == {
+        identity = dict(saved["shim_binary"])
+        source = identity.pop("source")
+        assert identity == {
             "path": str(Path(sys.executable)),
             "sha256": "a" * 64,
             "version": "0.8.2-dev",
             "platform": "x86_64-pc-windows-msvc",
+        }
+        # The user entered the SHA-256, so the saved document says so.
+        assert source.pop("verified_at")
+        assert source == {
+            "kind": "manual",
+            "repository": None,
+            "tag": None,
+            "asset": None,
+            "digest": "a" * 64,
         }
         runtime_directory = saved["runtime"]["directory"]
         assert "%" not in runtime_directory and Path(runtime_directory).is_absolute()

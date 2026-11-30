@@ -452,6 +452,27 @@ msgstr "已驗證的 shim 獨立程式回報的版本。由切換確認寫入。
 msgid "Target triple the verified shim binary reports. Set by the switch confirmation."
 msgstr "已驗證的 shim 獨立程式回報的目標平台三元組。由切換確認寫入。"
 
+msgid "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
+msgstr "執行伺服器的 Python 直譯器。獨立啟動器透過它啟動伺服器。僅當用戶端啟動命令已寫明直譯器時才可留空。"
+
+msgid "Where the trusted SHA-256 came from: a project release or a manual import."
+msgstr "受信任的 SHA-256 的來源：專案發布版本或手動匯入。"
+
+msgid "Repository that published the release."
+msgstr "發布該版本的儲存庫。"
+
+msgid "Release tag that published the asset."
+msgstr "發布該檔案的版本標籤。"
+
+msgid "Name of the release asset the SHA-256 belongs to."
+msgstr "該 SHA-256 對應的發布檔名。"
+
+msgid "Digest the source published. It equals the expected SHA-256."
+msgstr "來源公布的摘要。它等於預期的 SHA-256。"
+
+msgid "When the source was last verified."
+msgstr "上次核實來源的時間。"
+
 msgid "Enter a valid absolute path or clear this setting."
 msgstr "請輸入有效的絕對路徑，或清除此項。"
 

@@ -155,12 +155,19 @@ English (en)
 | 设置项 | 默认值 | 作用和可填写内容 |
 | --- | --- | --- |
 | `schema_name` | `"comsol_mcp.settings"` | 设置格式名称，只读，必须完全一致。 |
-| `schema_version` | `"1.4.0"` | 新保存的文件使用 `1.4.0`。旧版 `1.0.0`、`1.1.0`、`1.2.0` 和 `1.3.0` 可以读取，并在内存中转换。 |
+| `schema_version` | `"1.5.0"` | 新保存的文件使用 `1.5.0`。旧版 `1.0.0`、`1.1.0`、`1.2.0`、`1.3.0` 和 `1.4.0` 可以读取，并在内存中转换。 |
 | `transport` | `"python"` | `"python"` 或 `"shim"`。单值，不是两个开关。`"shim"` 需要 `shim_binary.path`、`shim_binary.sha256`、`shim_binary.version` 和 `shim_binary.platform` 共同精确指认同一个二进制。 |
 | `shim_binary.path` | `null` | shim 二进制的绝对路径。`transport` 为 `"shim"` 时必需。 |
 | `shim_binary.sha256` | `null` | shim 二进制的预期 SHA-256。`transport` 为 `"shim"` 时必需。 |
 | `shim_binary.version` | `null` | shim 二进制 `--version` 报告的版本。`transport` 为 `"shim"` 时必需；由切换确认在校验通过后写入。 |
 | `shim_binary.platform` | `null` | shim 二进制 `--version` 报告的目标平台三元组，例如 `x86_64-pc-windows-msvc`。`transport` 为 `"shim"` 时必需。 |
+| `shim_binary.source.kind` | `null` | `shim_binary.sha256` 的来源：`"github_release"` 表示项目发布版本，`"manual"` 表示用户手动输入的 SHA-256。`null` 表示未记录来源。切换确认写入 `"manual"`。 |
+| `shim_binary.source.repository` | `null` | 发布该版本的仓库。`shim_binary.source.kind` 为 `"github_release"` 时必需。 |
+| `shim_binary.source.tag` | `null` | 发布该文件的版本标签。`shim_binary.source.kind` 为 `"github_release"` 时必需。 |
+| `shim_binary.source.asset` | `null` | 该 SHA-256 对应的发布文件名。`shim_binary.source.kind` 为 `"github_release"` 时必需。 |
+| `shim_binary.source.digest` | `null` | 来源公布的摘要，等于 `shim_binary.sha256`。两者不同时来源记录被清空，并在 `settings_errors` 中报告。 |
+| `shim_binary.source.verified_at` | `null` | 上次核实的 UTC 时间，ISO 8601 格式，例如 `2026-11-16T09:41:07+00:00`。 |
+| `python.executable` | `null` | 运行服务器的 Python 解释器的绝对路径。填写一个不含环境变量引用和 `~` 的字面路径。仅当客户端启动命令已写明解释器时才可留空。 |
 | `gui.language` | `"zh-cn"` | 只能是 `"en"`、`"zh-cn"` 或 `"zh-tw"`。 |
 | `gui.scale` | `"system"` | 可选 `"system"`、`"100"`、`"125"`、`"150"` 或 `"200"`。界面把数字显示为百分比。 |
 

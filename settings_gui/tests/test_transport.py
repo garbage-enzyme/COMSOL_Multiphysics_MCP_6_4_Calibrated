@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -221,6 +222,27 @@ def test_plan_records_identity_and_pins_a_literal_runtime_directory():
     assert "%" not in runtime and Path(runtime).is_absolute()
     assert normalize_settings_document(planned)["errors"] == []
     assert document["transport"] == "python", "the input document is never mutated"
+
+
+def test_plan_records_where_the_verified_sha256_came_from():
+    """The user entered the SHA-256; the confirmation is a manual attestation."""
+    document = default_settings_document()
+    # A provenance of another digest describes an earlier selection.
+    document["shim_binary"]["source"] = {
+        "kind": "github_release",
+        "repository": "owner/repository",
+        "tag": "v0.8.1",
+        "asset": "comsol-mcp-shim-0.8.1-windows-x86_64-gnu.exe",
+        "digest": "b" * 64,
+        "verified_at": "2026-11-01T00:00:00+00:00",
+    }
+    planned = transport.plan_switch(document, "shim", _verified(sys.executable))
+    source = planned["shim_binary"]["source"]
+    assert source["kind"] == "manual"
+    assert source["digest"] == planned["shim_binary"]["sha256"] == "a" * 64
+    assert source["repository"] is None
+    assert datetime.fromisoformat(source["verified_at"]).utcoffset() == timedelta(0)
+    assert normalize_settings_document(planned)["errors"] == []
 
 
 def test_plan_back_to_python_keeps_the_rest_of_the_document():

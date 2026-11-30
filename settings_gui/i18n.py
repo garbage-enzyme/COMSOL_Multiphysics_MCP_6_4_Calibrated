@@ -224,6 +224,16 @@ MESSAGE_IDS = (
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.",
     "Version the verified shim binary reports. Set by the switch confirmation.",
     "Target triple the verified shim binary reports. Set by the switch confirmation.",
+    (
+        "Python interpreter that runs the server. The standalone launcher starts it. "
+        "Leave it empty only when the client launch command names the interpreter."
+    ),
+    "Where the trusted SHA-256 came from: a project release or a manual import.",
+    "Repository that published the release.",
+    "Release tag that published the asset.",
+    "Name of the release asset the SHA-256 belongs to.",
+    "Digest the source published. It equals the expected SHA-256.",
+    "When the source was last verified.",
     "Enter a valid absolute path or clear this setting.",
     "Enter an ASCII-only full path, or leave this setting empty.",
     "Enter a valid absolute path.",
