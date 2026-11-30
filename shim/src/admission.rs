@@ -811,10 +811,17 @@ pub fn unlink_if_content(path: &Path, expected: &[u8]) -> std::io::Result<bool> 
             .open(path)
         {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                crate::diag::trace("unlink", &[("outcome", "absent".to_owned())]);
+                return Ok(false);
+            }
+            Err(error) => {
+                crate::diag::trace("unlink", &[("outcome", format!("open_failed: {error}"))]);
+                return Err(error);
+            }
         };
         if !file.metadata()?.is_file() {
+            crate::diag::trace("unlink", &[("outcome", "not_a_file".to_owned())]);
             return Ok(false);
         }
         let mut observed = Vec::new();
@@ -822,6 +829,12 @@ pub fn unlink_if_content(path: &Path, expected: &[u8]) -> std::io::Result<bool> 
             .take(expected.len() as u64 + 1)
             .read_to_end(&mut observed)?;
         if observed != expected {
+            let outcome = format!(
+                "content_changed: {} bytes observed, {} expected",
+                observed.len(),
+                expected.len()
+            );
+            crate::diag::trace("unlink", &[("outcome", outcome)]);
             return Ok(false);
         }
         let delete: u8 = 1;
@@ -834,8 +847,11 @@ pub fn unlink_if_content(path: &Path, expected: &[u8]) -> std::io::Result<bool> 
             )
         };
         if ok == 0 {
-            return Err(std::io::Error::last_os_error());
+            let error = std::io::Error::last_os_error();
+            crate::diag::trace("unlink", &[("outcome", format!("delete_failed: {error}"))]);
+            return Err(error);
         }
+        crate::diag::trace("unlink", &[("outcome", "delete_marked".to_owned())]);
         Ok(true)
     }
     #[cfg(not(windows))]

@@ -28,6 +28,7 @@
 
 mod admission;
 mod containment;
+mod diag;
 #[cfg(windows)]
 mod winjob;
 
@@ -67,6 +68,17 @@ const ENV_WORKER_IDENTITY: &str = "COMSOL_MCP_SHIM_WORKER_IDENTITY_FILE";
 const WATCHDOG_POLL: Duration = Duration::from_millis(250);
 const WORKER_IDENTITY_WAIT: Duration = Duration::from_secs(2);
 const WORKER_IDENTITY_POLL: Duration = Duration::from_millis(100);
+
+/// Print a startup refusal to stderr and, when the trace is enabled,
+/// record the same text, then yield the refusal exit code.
+macro_rules! refusing {
+    ($($arg:tt)*) => {{
+        let problem = format!($($arg)*);
+        eprintln!("comsol-mcp-shim: refusing to start: {problem}");
+        diag::trace("refused", &[("problem", problem)]);
+        2
+    }};
+}
 
 /// The protocol era the external client negotiated with the shim.
 #[derive(Clone)]
@@ -454,13 +466,22 @@ fn await_worker_exit(child: &mut std::process::Child, grace: Duration) -> bool {
 fn containment_clean(identity: &Value) -> bool {
     match containment::members(identity) {
         Ok(members) => {
+            let listed_all = format!("{members:?}");
             let others: Vec<u32> = members
                 .into_iter()
                 .filter(|pid| *pid != std::process::id())
                 .collect();
             if others.is_empty() {
+                diag::trace(
+                    "containment",
+                    &[("clean", "true".to_owned()), ("members", listed_all)],
+                );
                 return true;
             }
+            diag::trace(
+                "containment",
+                &[("clean", "false".to_owned()), ("members", listed_all)],
+            );
             let listed = others
                 .iter()
                 .map(u32::to_string)
@@ -476,6 +497,13 @@ fn containment_clean(identity: &Value) -> bool {
             eprintln!(
                 "comsol-mcp-shim: this host's containment cannot be read ({problem}); \
                  the admission record is kept for verified recovery"
+            );
+            diag::trace(
+                "containment",
+                &[
+                    ("clean", "false".to_owned()),
+                    ("unreadable", problem.to_string()),
+                ],
             );
             false
         }
@@ -907,10 +935,19 @@ fn error_reply(id: Option<&Value>, message: &str, terminator: &str, out: &OutSin
 
 fn main() {
     let code = run();
+    diag::trace("exit", &[("code", code.to_string())]);
     std::process::exit(code);
 }
 
 fn run() -> i32 {
+    // Diagnostic trace first: every later decision, including the exit
+    // path, must be visible when a session leaves its record behind.
+    diag::enable();
+    if diag::enabled() {
+        #[cfg(windows)]
+        diag::console::install();
+        diag::trace("start", &diag::start_facts());
+    }
     // One-line identity report for save-time selector validation. The
     // selector compares this version against the installed package line
     // and the recorded artifact hash before enabling shim transport.
@@ -934,6 +971,7 @@ fn run() -> i32 {
         eprintln!("To use it, configure an MCP client (ZCode, Codex, Claude) to launch this");
         eprintln!("binary as its MCP server command. The client communicates over stdin/stdout.");
         eprintln!("For the version, run: comsol-mcp-shim --version");
+        diag::trace("interactive_launch", &[]);
         return 0;
     }
     // Decision-2 watchdog window. Parsed before admission so a malformed
@@ -942,14 +980,12 @@ fn run() -> i32 {
     let watchdog_idle = match std::env::var(ENV_WATCHDOG_IDLE) {
         Err(std::env::VarError::NotPresent) => Duration::ZERO,
         Err(problem) => {
-            eprintln!("comsol-mcp-shim: refusing to start: {ENV_WATCHDOG_IDLE}: {problem}");
-            return 2;
+            return refusing!("{ENV_WATCHDOG_IDLE}: {problem}");
         }
         Ok(text) => match parse_watchdog_idle(&text) {
             Ok(idle) => idle,
             Err(problem) => {
-                eprintln!("comsol-mcp-shim: refusing to start: {problem}");
-                return 2;
+                return refusing!("{problem}");
             }
         },
     };
@@ -961,8 +997,7 @@ fn run() -> i32 {
         Some(path) => match Manifest::load(path) {
             Ok(manifest) => Some(manifest),
             Err(problem) => {
-                eprintln!("comsol-mcp-shim: refusing to start: {problem}");
-                return 2;
+                return refusing!("{problem}");
             }
         },
     };
@@ -982,8 +1017,7 @@ fn run() -> i32 {
     let startup = match admission::startup() {
         Ok(startup) => startup,
         Err(problem) => {
-            eprintln!("comsol-mcp-shim: refusing to start: {problem}");
-            return 2;
+            return refusing!("{problem}");
         }
     };
     // The discovery manifest is bound to the exact settings bytes it was
@@ -991,13 +1025,13 @@ fn run() -> i32 {
     if let Some(loaded) = manifest.as_ref()
         && loaded.settings_sha256.as_deref() != Some(startup.settings_sha256.as_str())
     {
-        eprintln!(
-            "comsol-mcp-shim: refusing to start: [manifest_stale] the discovery manifest was \
+        return refusing!(
+            "[manifest_stale] the discovery manifest was \
              generated under different settings (manifest {:?}, current {}). Regenerate it \
              with: python -m comsol_mcp.discovery_manifest generate --output <path>",
-            loaded.settings_sha256, startup.settings_sha256
+            loaded.settings_sha256,
+            startup.settings_sha256
         );
-        return 2;
     }
 
     // 0.8.2 §10 host admission: acquire the shared admission lock for the
@@ -1010,8 +1044,7 @@ fn run() -> i32 {
     let mut admission = match admission::acquire(&startup, &worker_token_sha256) {
         Ok(claim) => Some(claim),
         Err(problem) => {
-            eprintln!("comsol-mcp-shim: refusing to start: {problem}");
-            return 2;
+            return refusing!("{problem}");
         }
     };
     match admission::settings_unchanged(&startup) {
@@ -1020,23 +1053,27 @@ fn run() -> i32 {
             if let Some(claim) = admission.as_ref() {
                 claim.release();
             }
-            eprintln!(
-                "comsol-mcp-shim: refusing to start: [settings_changed_during_admission] \
+            return refusing!(
+                "[settings_changed_during_admission] \
                  settings {} changed between validation and admission. Retry after the \
                  change is complete.",
                 startup.settings_path.display()
             );
-            return 2;
         }
         Err(problem) => {
             if let Some(claim) = admission.as_ref() {
                 claim.release();
             }
-            eprintln!("comsol-mcp-shim: refusing to start: {problem}");
-            return 2;
+            return refusing!("{problem}");
         }
     }
 
+    if let Some(claim) = admission.as_ref() {
+        diag::trace(
+            "admission_acquired",
+            &[("record", claim.path.display().to_string())],
+        );
+    }
     let mut worker: Option<Worker> = None;
     // Filled after record_worker rewrites the record; the reader thread's
     // crash exit releases through it, so its bytes must match the record's
@@ -1048,9 +1085,13 @@ fn run() -> i32 {
     loop {
         let line = match read_crlf_line(&mut stdin) {
             LineRead::Line(line) => line,
-            LineRead::Eof => break,
+            LineRead::Eof => {
+                diag::trace("stdin_eof", &[]);
+                break;
+            }
             LineRead::Overflow => {
                 eprintln!("comsol-mcp-shim: request line exceeds {MAX_LINE_BYTES} bytes");
+                diag::trace("request_overflow", &[]);
                 error_reply(
                     None,
                     "request line exceeds the byte bound",
@@ -1149,6 +1190,10 @@ fn run() -> i32 {
                 };
                 let id_text = serde_json::to_string(&id_value).expect("id serializes");
                 let body = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id_text},\"result\":{payload}}}");
+                diag::trace(
+                    "static_reply",
+                    &[("id", id_text), ("bytes", payload.len().to_string())],
+                );
                 write_line(&out, &body, &terminator);
             }
             None => {
@@ -1178,6 +1223,10 @@ fn run() -> i32 {
                         std::sync::Arc::clone(&crash_release),
                     ) {
                         Ok(spawned) => {
+                            diag::trace(
+                                "worker_spawned",
+                                &[("pid", spawned.worker_pid.to_string())],
+                            );
                             if let Some(claim) = admission.as_mut()
                                 && let Err(problem) = claim.record_worker(spawned.worker_pid)
                             {
@@ -1208,6 +1257,18 @@ fn run() -> i32 {
                 let Some(live) = worker.as_mut() else {
                     unreachable!("worker was just spawned");
                 };
+                diag::trace(
+                    "forward",
+                    &[
+                        ("method", method.clone()),
+                        (
+                            "id",
+                            id.as_ref()
+                                .map(|value| value.to_string())
+                                .unwrap_or_else(|| "none".to_owned()),
+                        ),
+                    ],
+                );
                 if let Some(request_id) = id.as_ref() {
                     *live.pending_id.lock().unwrap() = Some(request_id.clone());
                     if let Some(shared) = live.watch.as_ref() {
@@ -1241,6 +1302,10 @@ fn run() -> i32 {
     // but this host. A deliberate shutdown alone proves nothing: an orphan
     // descendant keeps the record, and the next host verifies cleanup
     // before recovery.
+    diag::trace(
+        "close_begin",
+        &[("worker_present", worker.is_some().to_string())],
+    );
     let mut worker_exit_verified = true;
     if let Some(mut live) = worker.take() {
         live.client_gone.store(true, Ordering::SeqCst);
@@ -1278,6 +1343,10 @@ fn run() -> i32 {
             }
         }
     }
+    diag::trace(
+        "worker_exit_verified",
+        &[("verified", worker_exit_verified.to_string())],
+    );
     drop(out); // Close the bounded queue; the writer drains and exits.
     let _ = writer_thread.join();
 
@@ -1290,8 +1359,13 @@ fn run() -> i32 {
                 "comsol-mcp-shim: worker cleanup is unverified; the admission record is \
                  kept for verified recovery"
             );
-        } else if !claim.release() {
-            eprintln!("comsol-mcp-shim: the admission record changed; it was left in place");
+            diag::trace("record_kept", &[("reason", "unverified".to_owned())]);
+        } else {
+            let released = claim.release();
+            diag::trace("release", &[("released", released.to_string())]);
+            if !released {
+                eprintln!("comsol-mcp-shim: the admission record changed; it was left in place");
+            }
         }
     }
 
