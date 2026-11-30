@@ -19,8 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from comsol_mcp import host_admission
+from comsol_mcp import host_admission, release_source
 from comsol_mcp.settings import (
+    SETTINGS_PATH_ENV,
     SETTINGS_SCHEMA,
     SETTINGS_VERSION,
     SettingsError,
@@ -145,6 +146,303 @@ def check_shim_binary(
 
 def expected_shim_platforms() -> tuple[str, ...]:
     return host_admission.expected_shim_platforms()
+
+
+# ---------------------------------------------------------------------------
+# Release identity (0.8.3 U01): the trusted SHA-256 comes from the release
+# ---------------------------------------------------------------------------
+
+# The two files the launcher keeps in the runtime directory.
+DISCOVERY_CACHE_FILE = "shim-discovery.json"
+RELEASE_CACHE_FILE = "shim-release.json"
+LAUNCHER_DIRECTORY = "launcher"
+MANIFEST_GENERATION_TIMEOUT_SECONDS = 180
+
+
+@dataclass(frozen=True)
+class ReleaseIdentity:
+    """What the project's GitHub release says about one launcher version.
+
+    ``state`` is one of:
+
+    - ``verified``: the local file is the released asset, and ``provenance``
+      is the ``shim_binary.source`` record of that fact.
+    - ``mismatch``: a local file is there and is not the released asset.
+    - ``missing``: no local file, and the release has the asset.
+    - ``unavailable``: nothing can be proven. ``reason_code`` says why: no
+      release for this version, no asset for this platform, no digest, or no
+      metadata and no usable copy.
+
+    ``from_cache`` tells that the API could not be reached and the offline
+    copy answered.
+    """
+
+    state: str
+    reason_code: str
+    detail: str
+    tag: str | None = None
+    asset_name: str | None = None
+    released_sha256: str | None = None
+    asset_size: int | None = None
+    file_sha256: str | None = None
+    from_cache: bool = False
+    provenance: dict[str, str | None] | None = None
+    asset: release_source.ReleaseAsset | None = None
+
+
+def release_identity(
+    path_text: str,
+    *,
+    version: str | None = None,
+    runtime_dir: Path | None = None,
+    platforms: tuple[str, ...] | None = None,
+    open_url: Callable[..., Any] | None = None,
+) -> ReleaseIdentity:
+    """Compare one local launcher file with the released asset of ``version``.
+
+    The metadata comes from the project's GitHub releases. When they cannot
+    be reached, the copy in the runtime directory answers, if there is one.
+    Nothing is downloaded here and no setting is written.
+    """
+    wanted = version or host_admission.EXPECTED_SHIM_VERSION
+    tag = release_source.normalize_tag(wanted)
+    supported = expected_shim_platforms() if platforms is None else platforms
+    cache = Path(runtime_dir) / RELEASE_CACHE_FILE if runtime_dir is not None else None
+    try:
+        release = release_source.fetch_release(
+            release_source.PROJECT_REPOSITORY, tag, open_url=open_url
+        )
+        if cache is not None:
+            try:
+                release_source.save_release_cache(cache, release)
+            except OSError:
+                pass
+    except release_source.ReleaseSourceError as error:
+        release = release_source.load_release_cache(cache) if cache is not None else None
+        if release is None:
+            return ReleaseIdentity("unavailable", error.reason_code, str(error), tag=tag)
+        from_cache = True
+    else:
+        from_cache = False
+    asset = next(
+        (
+            found
+            for platform in supported
+            if (found := release.launcher_asset(wanted, platform)) is not None
+        ),
+        None,
+    )
+    if asset is None:
+        return ReleaseIdentity(
+            "unavailable",
+            "asset_not_found",
+            f"the release {release.tag} has no launcher for version {wanted} on this computer",
+            tag=release.tag,
+        )
+    common = {
+        "tag": release.tag,
+        "asset_name": asset.name,
+        "released_sha256": (asset.digest or "").removeprefix("sha256:") or None,
+        "asset_size": asset.size,
+        "from_cache": from_cache,
+        "asset": asset,
+    }
+    raw = path_text.strip()
+    if not raw or not Path(raw).is_file():
+        where = raw or "(no path)"
+        return ReleaseIdentity(
+            "missing",
+            "file_missing",
+            f"no launcher file at {where}; the release {release.tag} provides {asset.name}",
+            **common,
+        )
+    if asset.digest is None:
+        return ReleaseIdentity(
+            "unavailable",
+            "digest_missing",
+            f"the release {release.tag} reports no digest for {asset.name}",
+            **common,
+        )
+    check = release_source.check_file(raw, asset)
+    if check.matches is True:
+        provenance = release_source.release_provenance(
+            release, asset, verified_at=release_source.utc_now_text()
+        )
+        return ReleaseIdentity(
+            "verified",
+            "verified",
+            f"{Path(raw).name} is the released {asset.name} of {release.tag}",
+            file_sha256=check.sha256,
+            provenance=provenance,
+            **common,
+        )
+    return ReleaseIdentity(
+        "mismatch",
+        "sha256_mismatch",
+        f"{Path(raw).name} is not the released {asset.name}: its SHA-256 is {check.sha256}",
+        file_sha256=check.sha256,
+        **common,
+    )
+
+
+def download_launcher(identity: ReleaseIdentity, runtime_dir: Path | str, **options: Any) -> Path:
+    """Download the released launcher into the runtime directory and return it.
+
+    Only a caller that asked for a download calls this. The file is published
+    only when its size and digest equal the release metadata.
+    """
+    if identity.asset is None or identity.state not in {"missing", "mismatch"}:
+        raise release_source.ReleaseSourceError(
+            "download_not_offered", "the release offers no launcher to download here"
+        )
+    directory = Path(runtime_dir) / LAUNCHER_DIRECTORY
+    return release_source.download_asset(identity.asset, directory / identity.asset.name, **options)
+
+
+# ---------------------------------------------------------------------------
+# Discovery manifest (0.8.3 U03): what the launcher will answer discovery with
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ManifestState:
+    """The discovery manifest of the ownership domain, as the launcher uses it.
+
+    ``state`` is one of:
+
+    - ``not_needed``: the transport is ``python``.
+    - ``ready``: the cache describes this startup.
+    - ``stale``: a cache exists and does not describe this startup. The
+      launcher generates it again at its next start.
+    - ``missing``: no cache yet. The launcher generates it at its next start.
+    - ``cannot_generate``: no usable cache and no interpreter to generate
+      one. Every request then goes to the Python server.
+    - ``failed``: a generation that was asked for did not succeed.
+    """
+
+    state: str
+    path: Path | None
+    problems: tuple[str, ...] = ()
+
+
+def launch_environment() -> dict[str, str]:
+    """The environment a client gives the launcher, as far as this window knows.
+
+    Every client entry names the settings file. The other variables come
+    from this window's own environment.
+    """
+    environ = dict(os.environ)
+    location = _settings_location_path()
+    if location is not None:
+        environ[SETTINGS_PATH_ENV] = location
+    return environ
+
+
+def _settings_location_path() -> str | None:
+    """The settings file this window edits, or None when it cannot be resolved."""
+    from comsol_mcp.settings import resolve_settings_location
+
+    try:
+        return str(resolve_settings_location().path)
+    except SettingsError, OSError:
+        return None
+
+
+def configured_interpreter(document: Mapping[str, Any]) -> str | None:
+    """The interpreter the settings name, or None."""
+    python = document.get("python")
+    if isinstance(python, Mapping):
+        value = python.get("executable")
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def manifest_state(
+    document: Mapping[str, Any],
+    runtime_dir: Path | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> ManifestState:
+    """Report the discovery manifest the launcher will use for this document."""
+    if str(get_value_safe(document, "transport") or "python") != "shim":
+        return ManifestState("not_needed", None)
+    directory = runtime_dir if runtime_dir is not None else configured_runtime_dir(document)
+    if directory is None:
+        return ManifestState("cannot_generate", None, ("the runtime directory cannot be resolved",))
+    path = Path(directory) / DISCOVERY_CACHE_FILE
+    has_interpreter = configured_interpreter(document) is not None
+    if not path.is_file():
+        return ManifestState("missing" if has_interpreter else "cannot_generate", path)
+    from comsol_mcp import discovery_manifest
+
+    try:
+        discovery_manifest.load_manifest(path, launch_environment() if environ is None else environ)
+    except discovery_manifest.ManifestStaleError as error:
+        return ManifestState(
+            "stale" if has_interpreter else "cannot_generate", path, tuple(error.problems)
+        )
+    except (OSError, ValueError) as error:
+        return ManifestState(
+            "stale" if has_interpreter else "cannot_generate",
+            path,
+            (f"the file is damaged: {error}",),
+        )
+    return ManifestState("ready", path)
+
+
+def refresh_manifest(
+    document: Mapping[str, Any],
+    runtime_dir: Path | None = None,
+    *,
+    runner: Callable[..., Any] = subprocess.run,
+    environ: Mapping[str, str] | None = None,
+) -> ManifestState:
+    """Generate the discovery manifest now with the configured interpreter.
+
+    This is what the launcher does at its next start when the manifest is
+    missing or stale. Doing it here only moves that work ahead of the start.
+    """
+    interpreter = configured_interpreter(document)
+    if interpreter is None:
+        return manifest_state(document, runtime_dir, environ=environ)
+    directory = runtime_dir if runtime_dir is not None else configured_runtime_dir(document)
+    if directory is None:
+        return ManifestState("failed", None, ("the runtime directory cannot be resolved",))
+    path = Path(directory) / DISCOVERY_CACHE_FILE
+    try:
+        completed = runner(
+            [
+                interpreter,
+                "-m",
+                "comsol_mcp.discovery_manifest",
+                "generate",
+                "--output",
+                str(path),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=MANIFEST_GENERATION_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return ManifestState("failed", path, (str(error),))
+    if completed.returncode != 0:
+        tail = (getattr(completed, "stderr", "") or "").strip()[-600:]
+        return ManifestState(
+            "failed", path, (f"the generator exited with {completed.returncode}: {tail}",)
+        )
+    return manifest_state(document, directory, environ=environ)
+
+
+def get_value_safe(document: Mapping[str, Any], dotted: str) -> Any:
+    value: Any = document
+    for part in dotted.split("."):
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(part)
+    return value
 
 
 @dataclass
@@ -281,13 +579,19 @@ def plan_switch(
     document: Mapping[str, Any],
     mode: str,
     binary: BinaryCheck | None,
+    *,
+    interpreter: str | None = None,
+    source: Mapping[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Return the complete settings document for the requested mode.
 
     Shim mode records the verified binary identity (path, SHA-256, version,
     platform) and pins ``runtime.directory`` to one literal absolute path so
-    the shim resolves the same ownership domain as Python. The result must
-    pass the real settings validator; nothing is written here.
+    the shim resolves the same ownership domain as Python. ``interpreter``
+    fills ``python.executable`` when the document names none. ``source`` is
+    the release record of the verified SHA-256; when it names another digest,
+    or when there is none, the SHA-256 counts as entered by hand. The result
+    must pass the real settings validator; nothing is written here.
     """
     if mode not in host_admission.TRANSPORT_MODES:
         raise SwitchRefused("mode_invalid", mode)
@@ -295,6 +599,12 @@ def plan_switch(
     planned["schema_name"] = SETTINGS_SCHEMA
     planned["schema_version"] = SETTINGS_VERSION
     planned["transport"] = mode
+    if interpreter is not None:
+        python = planned.get("python")
+        if not isinstance(python, dict):
+            python = {}
+            planned["python"] = python
+        python["executable"] = python.get("executable") or interpreter
     if mode == "shim":
         if binary is None or not binary.ok:
             raise SwitchRefused("binary_unverified", binary.reason_code if binary else "")
@@ -307,12 +617,7 @@ def plan_switch(
             "sha256": binary.sha256,
             "version": binary.version,
             "platform": binary.platform,
-            "source": {
-                **empty_shim_source(),
-                "kind": "manual",
-                "digest": binary.sha256,
-                "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            },
+            "source": verified_source(binary.sha256, source),
         }
         runtime = planned.get("runtime")
         if not isinstance(runtime, dict):
@@ -336,6 +641,22 @@ def plan_switch(
             "; ".join(f"{error['path']}: {error['message']}" for error in report["errors"]),
         )
     return planned
+
+
+def verified_source(sha256: str, source: Mapping[str, str | None] | None) -> dict[str, str | None]:
+    """Return the ``shim_binary.source`` record of one verified SHA-256.
+
+    A release record counts only when it names this digest. Anything else is
+    a SHA-256 the user entered.
+    """
+    verified_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    if (
+        source is not None
+        and source.get("digest") == sha256
+        and source.get("kind") == "github_release"
+    ):
+        return {**empty_shim_source(), **dict(source), "digest": sha256, "verified_at": verified_at}
+    return release_source.manual_provenance(sha256, verified_at=verified_at)
 
 
 def describe_modes(configured: str, observation: HostObservation) -> dict[str, Any]:

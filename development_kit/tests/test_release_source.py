@@ -330,10 +330,12 @@ def test_a_local_file_is_compared_with_the_release(tmp_path: Path):
     # Without a released digest nothing is proven either way.
     no_digest = ReleaseAsset(asset.name, len(payload), None, asset.url)
     assert check_file(other, no_digest) == release_source.FileCheck(True, 690176, None, None)
-    # Another size is a mismatch before any hashing.
+    # Another size is a mismatch; the digest of the file is still reported.
     short = tmp_path / "short.exe"
     short.write_bytes(b"MZ")
-    assert check_file(short, asset) == release_source.FileCheck(True, 2, None, False)
+    assert check_file(short, asset) == release_source.FileCheck(
+        True, 2, hashlib.sha256(b"MZ").hexdigest(), False
+    )
 
 
 def test_a_download_is_published_only_when_it_matches_the_release(tmp_path: Path):

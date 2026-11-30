@@ -707,6 +707,7 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `settings_gui/manual_index.py` — The module manages one cancellable JSON-lines manual-index worker task for the GUI.
 - `settings_gui/model.py` — The module defines every settings field binding and the validated dirty form model.
 - `settings_gui/storage.py` — The module implements strict loading, recovery copies, and exact atomic settings writes.
+- `settings_gui/client_config.py` — The module brings the COMSOL MCP entry of each known client configuration to the one entry point. It scans Codex CLI, Claude Code, Zcode CLI, and the DSH web profile, plans a textual edit that changes only the entry, checks the edited file against the plan, applies it with a backup copy, and restores a backup when the file is still as written.
 - `settings_gui/windows_lock.py` — The module enforces Windows mutex, sidecar, target-handle, and file-identity ownership.
 - `settings_gui/locales/settings_gui.pot` — The file is the deterministic Settings GUI gettext template.
 - `settings_gui/locales/en/LC_MESSAGES/settings_gui.po` — The file contains the complete English Settings GUI translation source.
@@ -719,6 +720,8 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `settings_gui/tests/conftest.py` — The file isolates GUI tests under a temporary ASCII ProgramData root.
 - `settings_gui/tests/test_app.py` — The module performs bounded real-Tk construction, invalid-style, language, and startup-version tests.
 - `settings_gui/tests/test_transport.py` — The tests cover the MCP Connection logic without Tk: binary verification before execution, UNKNOWN process observations, switch planning, and separate configured and active modes.
+- `settings_gui/tests/test_client_config.py` — The tests cover the client configuration migration on copies: every client state, one edit per file format, comments and line endings that stay, edits outside the entry that write nothing, and backup and rollback rules.
+- `settings_gui/tests/test_transport_release.py` — The tests cover the release identity and the discovery manifest state without a network: a verified, mismatching, missing, and unavailable launcher, the offline copy, the state of the manifest cache, a generation that succeeds and one that fails, and the release record of a switch plan.
 - `settings_gui/tests/test_discovery.py` — The tests cover COMSOL registry, marker, Java ordering, and ambiguity behavior.
 - `settings_gui/tests/test_desktop_shortcut.py` — The tests cover exact shortcut creation, inspection, idempotency, collision protection, removal, and real Shell Link round trips.
 - `settings_gui/tests/test_fonts.py` — The tests cover deterministic English and CJK font selection.

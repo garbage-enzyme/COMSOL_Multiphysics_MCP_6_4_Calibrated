@@ -352,17 +352,20 @@ def sha256_file(path: str | Path) -> str:
 
 
 def check_file(path: str | Path, asset: ReleaseAsset) -> FileCheck:
-    """Compare one local file with the release asset it should be."""
+    """Compare one local file with the release asset it should be.
+
+    The digest of the file is reported in every case, so a caller can show
+    what the file is when it differs.
+    """
     target = Path(path)
     if not target.is_file():
         return FileCheck(False, None, None, False)
     size = target.stat().st_size
     if asset.digest is None:
         return FileCheck(True, size, None, None)
-    if size != asset.size:
-        return FileCheck(True, size, None, False)
     actual = sha256_file(target)
-    return FileCheck(True, size, actual, actual == asset.digest.removeprefix("sha256:"))
+    matches = size == asset.size and actual == asset.digest.removeprefix("sha256:")
+    return FileCheck(True, size, actual, matches)
 
 
 def download_asset(
