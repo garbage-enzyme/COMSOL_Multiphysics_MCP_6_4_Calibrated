@@ -192,7 +192,7 @@ the GUI before save and by backend validation when JSON is edited directly.
 | `shim_binary.source.asset` | `null` | Name of the release asset the SHA-256 belongs to. Required when `shim_binary.source.kind` is `"github_release"`. |
 | `shim_binary.source.digest` | `null` | Digest the source published. It equals `shim_binary.sha256`. The loader clears a different value and reports it in `settings_errors`. |
 | `shim_binary.source.verified_at` | `null` | UTC time of the last verification in ISO 8601 format, for example `2026-11-16T09:41:07+00:00`. |
-| `python.executable` | `null` | Absolute path of the Python interpreter that runs the server. Use one literal path without environment references or `~`. Leave it empty only when the client launch command names the interpreter. |
+| `python.executable` | `null` | Absolute path of the Python interpreter that runs the server. The standalone launcher starts it for `transport` `"python"` and uses it as the worker when `COMSOL_MCP_SHIM_CHILD` is not set. Use one literal path without environment references or `~`. Leave it empty only when the client itself launches `python -m comsol_mcp.server`. |
 | `gui.language` | `"zh-cn"` | `"en"`, `"zh-cn"`, or `"zh-tw"`. |
 | `gui.scale` | `"system"` | `"system"`, `"100"`, `"125"`, `"150"`, or `"200"`. The GUI displays the numeric choices as percentages. |
 

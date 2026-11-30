@@ -1,6 +1,11 @@
 //! Optional MCP stdio shim for COMSOL MCP (0.8.2).
 //!
 //! Responsibilities:
+//! - be the one stable entry point a client launches: the settings document
+//!   selects the transport, so a switch in Settings changes no client config.
+//!   For `transport: "python"` the shim starts the Python server as a plain
+//!   child, passes the protocol streams through, and exits with the server's
+//!   exit code. Everything below applies to `transport: "shim"`;
 //! - serve the static discovery surface (initialize, paged tools/list, ping,
 //!   server/discover) from a generated discovery manifest, without Python;
 //! - spawn exactly one Python worker child on the first forwarded request,
@@ -59,6 +64,14 @@ const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const PROTOCOL_META_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const ENV_MANIFEST: &str = "COMSOL_MCP_DISCOVERY_MANIFEST";
 const ENV_CHILD: &str = "COMSOL_MCP_SHIM_CHILD";
+/// The discovery manifest this launcher maintains when the environment names
+/// none. It lives in the runtime directory, the one ownership domain.
+const DISCOVERY_CACHE_FILE: &str = "shim-discovery.json";
+/// Two server captures of 60 seconds each, with room for interpreter start.
+const MANIFEST_GENERATION_TIMEOUT: Duration = Duration::from_secs(180);
+const MANIFEST_PUBLISH_RETRIES: Duration = Duration::from_secs(5);
+/// How much of the generator's stderr is kept for an error message.
+const MAX_GENERATOR_STDERR_BYTES: usize = 16 * 1024;
 const SHIM_HANDSHAKE_ID: &str = "shim-handshake";
 const CRASH_EXIT_CODE: i32 = 3;
 const SLOW_READER_EXIT_CODE: i32 = 4;
@@ -171,6 +184,11 @@ struct Manifest {
     terminator: String,
     /// SHA-256 of the settings bytes the manifest was generated under.
     settings_sha256: Option<String>,
+    /// Version of the package that generated the manifest.
+    package_version: Option<String>,
+    /// Every environment variable the generator bound: name, whether it was
+    /// present, and its value when it was.
+    environment: Vec<(String, bool, Option<String>)>,
 }
 
 impl Manifest {
@@ -277,12 +295,71 @@ impl Manifest {
             .pointer("/binding/settings/sha256")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let package_version = value
+            .pointer("/binding/package/package_version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let environment = value
+            .pointer("/binding/environment")
+            .and_then(Value::as_object)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|(name, entry)| {
+                        (
+                            name.clone(),
+                            entry
+                                .get("present")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            entry
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(Manifest {
             responses,
             latest_handshake,
             handshake_versions,
             terminator,
             settings_sha256,
+            package_version,
+            environment,
+        })
+    }
+
+    /// Why this manifest no longer describes the startup it is used in, or
+    /// `None` when it still does. The check covers what the launcher can see
+    /// without Python: the settings bytes, the package version, and every
+    /// environment variable the generator bound. `lookup` answers with the
+    /// present state of one variable: `None` when it cannot be read as text.
+    fn staleness(
+        &self,
+        settings_sha256: &str,
+        launcher_version: &str,
+        lookup: &dyn Fn(&str) -> Option<Option<String>>,
+    ) -> Option<String> {
+        if self.settings_sha256.as_deref() != Some(settings_sha256) {
+            return Some("the settings changed since it was generated".to_owned());
+        }
+        if self.package_version.as_deref() != Some(launcher_version) {
+            return Some(format!(
+                "the package version {:?} differs from this launcher {:?}",
+                self.package_version, launcher_version
+            ));
+        }
+        self.environment.iter().find_map(|(name, present, value)| {
+            let stale = match lookup(name) {
+                Some(current) => {
+                    current.is_some() != *present || current.as_deref() != value.as_deref()
+                }
+                None => true,
+            };
+            stale.then(|| format!("the environment variable {name} changed"))
         })
     }
 
@@ -386,6 +463,8 @@ struct Worker {
     stdin: std::process::ChildStdin,
     child: ChildSlot,
     worker_pid: u32,
+    /// The worker's first line: its reply to the bring-up request.
+    bring_up_reply: String,
     pending_id: Arc<Mutex<Option<Value>>>,
     watch: Option<Arc<WatchShared>>,
     client_gone: Arc<AtomicBool>,
@@ -518,17 +597,413 @@ fn shim_client_info() -> Value {
     json!({"name": "comsol-mcp-shim", "version": env!("CARGO_PKG_VERSION")})
 }
 
-fn spawn_worker(
-    out: &OutSink,
-    terminator: &str,
-    era: &ClientEra,
-    worker_token: &str,
+/// The present state of one environment variable, as `Manifest::staleness`
+/// reads it: `None` when the process has no such variable.
+fn environment_lookup(name: &str) -> Option<Option<String>> {
+    match std::env::var(name) {
+        Ok(value) => Some(Some(value)),
+        Err(std::env::VarError::NotPresent) => Some(None),
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    }
+}
+
+/// Where this session's discovery manifest came from. The launcher maintains
+/// a cache only when the environment names no manifest.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ManifestOrigin {
+    /// `COMSOL_MCP_DISCOVERY_MANIFEST`: read-only, stale refuses startup.
+    Explicit,
+    /// `<runtime directory>/shim-discovery.json`: regenerated when stale.
+    Cache,
+    /// No manifest: every request goes to the worker.
+    None,
+}
+
+/// Run the manifest generator with the configured interpreter. The generator
+/// is a short-lived child: its stdout is discarded because this process's
+/// stdout is the protocol stream, and its stderr is kept out of the client's
+/// log unless the generator fails.
+fn run_manifest_generator(
+    python: &std::path::Path,
+    output: &std::path::Path,
+) -> Result<(), String> {
+    let mut command = Command::new(python);
+    command
+        .args([
+            "-m",
+            "comsol_mcp.discovery_manifest",
+            "generate",
+            "--output",
+        ])
+        .arg(output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(creation_flags());
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|problem| format!("cannot start {}: {problem}", python.display()))?;
+    // The generator must not outlive this process.
+    #[cfg(windows)]
+    let _job = JobHandle::contain_child(&child).inspect_err(|_problem| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    // Drain the generator's stderr while it runs, so a long diagnostic cannot
+    // block it on a full pipe. Only the tail is kept for an error message.
+    let stderr = child.stderr.take();
+    let drain = std::thread::spawn(move || {
+        let mut kept: Vec<u8> = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let mut buffer = [0u8; 4096];
+            while let Ok(count) = stderr.read(&mut buffer) {
+                if count == 0 {
+                    break;
+                }
+                kept.extend_from_slice(&buffer[..count]);
+                if kept.len() > 2 * MAX_GENERATOR_STDERR_BYTES {
+                    let excess = kept.len() - MAX_GENERATOR_STDERR_BYTES;
+                    kept.drain(..excess);
+                }
+            }
+        }
+        kept
+    });
+    let deadline = std::time::Instant::now() + MANIFEST_GENERATION_TIMEOUT;
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!(
+                    "the generator did not finish within {MANIFEST_GENERATION_TIMEOUT:?}"
+                ));
+            }
+            Err(problem) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!(
+                    "the generator's exit cannot be observed: {problem}"
+                ));
+            }
+        }
+    };
+    let stderr = drain.join().unwrap_or_default();
+    let outcome = outcome.and_then(|status| {
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("the generator exited with {status}"))
+        }
+    });
+    match outcome {
+        Ok(()) => Ok(()),
+        Err(problem) => {
+            let tail = String::from_utf8_lossy(&stderr);
+            let tail = tail.trim();
+            let tail: String = tail
+                .chars()
+                .rev()
+                .take(2000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            Err(if tail.is_empty() {
+                problem
+            } else {
+                format!("{problem}; its last output: {tail}")
+            })
+        }
+    }
+}
+
+/// Replace the cache with a freshly generated file. Another launcher may be
+/// reading the old file at this moment, so a refused replace is retried
+/// briefly; a cache that stays refused is reported, not forced.
+fn publish_manifest(temporary: &std::path::Path, cache: &std::path::Path) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + MANIFEST_PUBLISH_RETRIES;
+    loop {
+        match std::fs::rename(temporary, cache) {
+            Ok(()) => return Ok(()),
+            Err(problem)
+                if problem.kind() == std::io::ErrorKind::PermissionDenied
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(problem) => {
+                return Err(format!(
+                    "cannot replace the discovery manifest {}: {problem}",
+                    cache.display()
+                ));
+            }
+        }
+    }
+}
+
+/// Generate one manifest with the configured interpreter and make it the
+/// cache. The returned manifest is used for this session even when the cache
+/// could not be replaced; the second item is that failure.
+fn regenerate_manifest(
+    python: &std::path::Path,
+    cache: &std::path::Path,
+    settings_sha256: &str,
+) -> Result<(Manifest, Option<String>), String> {
+    let temporary = cache.with_extension(format!("json.{}.tmp", std::process::id()));
+    let generated = (|| {
+        run_manifest_generator(python, &temporary)?;
+        let manifest = Manifest::load(&temporary.to_string_lossy())?;
+        if manifest.settings_sha256.as_deref() != Some(settings_sha256) {
+            return Err("the settings changed while the manifest was generated".to_owned());
+        }
+        Ok(manifest)
+    })();
+    let manifest = match generated {
+        Ok(manifest) => manifest,
+        Err(problem) => {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(problem);
+        }
+    };
+    let publish = match publish_manifest(&temporary, cache) {
+        Ok(()) => None,
+        Err(problem) => {
+            let _ = std::fs::remove_file(&temporary);
+            Some(problem)
+        }
+    };
+    Ok((manifest, publish))
+}
+
+/// Resolve the cached discovery manifest for this session.
+///
+/// The default cache is maintained here: a missing, damaged, or stale cache
+/// is regenerated with the configured interpreter. When no manifest can be
+/// obtained, the session has none, which is the configuration before the
+/// cache existed: every request goes to the worker, which serves the same
+/// bytes.
+fn resolve_cached_manifest(startup: &admission::Startup) -> (Option<Manifest>, ManifestOrigin) {
+    let cache = startup.runtime_dir.join(DISCOVERY_CACHE_FILE);
+    let text = cache.to_string_lossy().into_owned();
+    let loaded = Manifest::load(&text).and_then(|manifest| {
+        match manifest.staleness(
+            &startup.settings_sha256,
+            admission::SHIM_VERSION,
+            &environment_lookup,
+        ) {
+            None => Ok(manifest),
+            Some(reason) => Err(reason),
+        }
+    });
+    match loaded {
+        Ok(manifest) => {
+            diag::trace("manifest_cache", &[("state", "hit".to_owned())]);
+            (Some(manifest), ManifestOrigin::Cache)
+        }
+        Err(reason) => {
+            diag::trace(
+                "manifest_cache",
+                &[("state", "unusable".to_owned()), ("reason", reason.clone())],
+            );
+            let Some(python) = startup.python_executable.as_deref() else {
+                // No interpreter is configured. A cache that exists but
+                // cannot be used deserves a line; an absent cache is the
+                // configuration before the cache existed.
+                if cache.exists() {
+                    eprintln!(
+                        "comsol-mcp-shim: the discovery manifest {} is not used: {reason}. \
+                         settings.python.executable is not set, so it cannot be regenerated; \
+                         every request goes to the Python server",
+                        cache.display()
+                    );
+                }
+                return (None, ManifestOrigin::None);
+            };
+            match regenerate_manifest(python, &cache, &startup.settings_sha256) {
+                Ok((manifest, None)) => {
+                    diag::trace("manifest_cache", &[("state", "regenerated".to_owned())]);
+                    (Some(manifest), ManifestOrigin::Cache)
+                }
+                Ok((manifest, Some(problem))) => {
+                    eprintln!(
+                        "comsol-mcp-shim: the discovery manifest was regenerated but will not \
+                         replace {}: {problem}. It is used for this session only",
+                        cache.display()
+                    );
+                    diag::trace(
+                        "manifest_cache",
+                        &[
+                            ("state", "regenerated_unpublished".to_owned()),
+                            ("reason", problem),
+                        ],
+                    );
+                    (Some(manifest), ManifestOrigin::Cache)
+                }
+                Err(problem) => {
+                    eprintln!(
+                        "comsol-mcp-shim: no discovery manifest: the cache is not used \
+                         ({reason}) and regenerating it failed: {problem}. Every request \
+                         goes to the Python server"
+                    );
+                    diag::trace(
+                        "manifest_cache",
+                        &[("state", "unavailable".to_owned()), ("reason", problem)],
+                    );
+                    (None, ManifestOrigin::None)
+                }
+            }
+        }
+    }
+}
+
+/// Whether the worker's own bring-up reply carries the bytes the manifest
+/// records for that request. `None` when the manifest records no such
+/// request. The generator and the server serialize through the same code, so
+/// equal content is the normal case; a difference means the manifest was
+/// generated by a server that is not the one running.
+fn bring_up_agrees(manifest: &Manifest, era: &ClientEra, reply: &str) -> Option<bool> {
+    let (era_name, version, method): (&'static str, &str, &str) = match era {
+        ClientEra::Handshake(version) => ("handshake", version.as_str(), "initialize"),
+        ClientEra::Modern(version) => ("modern", version.as_str(), "server/discover"),
+    };
+    let recorded = manifest.lookup(era_name, version, method, None)?;
+    let expected = serde_json::from_str::<Value>(recorded).ok()?;
+    let actual = serde_json::from_str::<Value>(trim_line(reply))
+        .ok()?
+        .get("result")
+        .cloned()?;
+    Some(actual == expected)
+}
+
+/// The worker command: the launch binding the deployer wrote
+/// (`COMSOL_MCP_SHIM_CHILD`), or, when none is written, the Python server
+/// under the interpreter the settings name.
+fn worker_command(
+    configured: Option<&str>,
+    python_executable: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
+    match configured.map(str::trim).filter(|spec| !spec.is_empty()) {
+        Some(spec) => {
+            serde_json::from_str(spec).map_err(|problem| format!("{ENV_CHILD}: {problem}"))
+        }
+        None => match python_executable {
+            Some(python) => Ok(vec![
+                python.to_string_lossy().into_owned(),
+                "-m".to_owned(),
+                "comsol_mcp.server".to_owned(),
+            ]),
+            None => Err(format!(
+                "{ENV_CHILD} is not set and settings.python.executable is not set; the launcher \
+                 cannot start the Python server"
+            )),
+        },
+    }
+}
+
+/// Transport "python": start the Python server as a plain child and become a
+/// transparent launcher. The server inherits the protocol streams, runs its
+/// own startup gate and host admission, and its exit code becomes this
+/// process's exit code. This process holds no admission record here.
+fn launch_python(settings: &admission::SettingsDocument) -> i32 {
+    let executable = match settings.python_executable() {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return refusing!(
+                "[python_executable_missing] settings select transport 'python' but name no \
+                 settings.python.executable. Open the MCP Connection tab and save once, or \
+                 launch 'python -m comsol_mcp.server' from the client. Settings: {}",
+                settings.path().display()
+            );
+        }
+        Err(problem) => return refusing!("{problem}"),
+    };
+    let mut command = Command::new(&executable);
+    command
+        .args(["-m", "comsol_mcp.server"])
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(creation_flags());
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(problem) => {
+            return refusing!(
+                "[python_start_failed] cannot start the Python server with {}: {problem}. \
+                 Check settings.python.executable in the MCP Connection tab",
+                executable.display()
+            );
+        }
+    };
+    diag::trace(
+        "python_launch",
+        &[
+            ("pid", child.id().to_string()),
+            ("executable", executable.display().to_string()),
+        ],
+    );
+    // The server tree must not outlive this process.
+    #[cfg(windows)]
+    let _job = match JobHandle::contain_child(&child) {
+        Ok(job) => job,
+        Err(problem) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return refusing!(
+                "[containment_failed] the Python server cannot be contained: {problem}"
+            );
+        }
+    };
+    let code = match child.wait() {
+        Ok(status) => status.code().unwrap_or(CRASH_EXIT_CODE),
+        Err(problem) => {
+            eprintln!("comsol-mcp-shim: the Python server's exit cannot be observed: {problem}");
+            CRASH_EXIT_CODE
+        }
+    };
+    diag::trace("python_exit", &[("code", code.to_string())]);
+    code
+}
+
+/// What a worker needs from the session it is started into.
+struct WorkerLaunch<'a> {
+    out: &'a OutSink,
+    terminator: &'a str,
+    era: &'a ClientEra,
+    worker_token: &'a str,
     containment: Value,
     watchdog_idle: Duration,
+    python_executable: Option<&'a std::path::Path>,
     crash_release: std::sync::Arc<std::sync::Mutex<Option<admission::ReleaseTicket>>>,
-) -> Result<Worker, String> {
-    let spec = std::env::var(ENV_CHILD).unwrap_or_else(|_| "[]".to_owned());
-    let argv: Vec<String> = serde_json::from_str(&spec).map_err(|e| format!("{ENV_CHILD}: {e}"))?;
+}
+
+fn spawn_worker(launch: WorkerLaunch<'_>) -> Result<Worker, String> {
+    let WorkerLaunch {
+        out,
+        terminator,
+        era,
+        worker_token,
+        containment,
+        watchdog_idle,
+        python_executable,
+        crash_release,
+    } = launch;
+    // The worker command is the launch binding the deployer wrote, or, when
+    // none is written, the Python server under the interpreter the settings
+    // name.
+    let argv = worker_command(std::env::var(ENV_CHILD).ok().as_deref(), python_executable)?;
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| format!("{ENV_CHILD} is empty"))?;
@@ -783,6 +1258,7 @@ fn spawn_worker(
         stdin,
         child: child_slot,
         worker_pid,
+        bring_up_reply: trim_line(&reply).to_owned(),
         pending_id,
         watch,
         client_gone,
@@ -990,9 +1466,21 @@ fn run() -> i32 {
         },
     };
 
+    // One settings snapshot decides how this process serves. The document is
+    // read once; both transports start from the same bytes.
+    let settings = match admission::SettingsDocument::read() {
+        Ok(settings) => settings,
+        Err(problem) => {
+            return refusing!("{problem}");
+        }
+    };
+    if matches!(settings.transport(), Ok("python")) {
+        return launch_python(&settings);
+    }
+
     let (out, writer_thread) = OutSink::spawn();
     let manifest_option = std::env::var(ENV_MANIFEST).ok();
-    let manifest = match manifest_option.as_deref() {
+    let explicit_manifest = match manifest_option.as_deref() {
         None => None,
         Some(path) => match Manifest::load(path) {
             Ok(manifest) => Some(manifest),
@@ -1001,34 +1489,27 @@ fn run() -> i32 {
             }
         },
     };
-    let terminator = manifest
-        .as_ref()
-        .map(|m| m.terminator.clone())
-        .unwrap_or_else(|| if cfg!(windows) { "\r\n" } else { "\n" }.to_owned());
-    let latest_handshake = manifest
-        .as_ref()
-        .map(|m| m.latest_handshake.clone())
-        .unwrap_or_else(|| "2025-11-25".to_owned());
 
-    // 0.8.2 §10 startup gate, fail closed: one settings snapshot is read,
+    // 0.8.2 §10 startup gate, fail closed: the settings snapshot is read,
     // hashed and validated; the configured binary identity is bound to this
     // running image (path, SHA-256, version, platform). Every failure path
     // refuses before any worker can be created.
-    let startup = match admission::startup() {
+    let startup = match admission::startup_for(&settings) {
         Ok(startup) => startup,
         Err(problem) => {
             return refusing!("{problem}");
         }
     };
-    // The discovery manifest is bound to the exact settings bytes it was
-    // generated under; changed settings invalidate it (no stale discovery).
-    if let Some(loaded) = manifest.as_ref()
+    // An explicit discovery manifest is bound to the exact settings bytes it
+    // was generated under; changed settings refuse it (no stale discovery).
+    if let Some(loaded) = explicit_manifest.as_ref()
         && loaded.settings_sha256.as_deref() != Some(startup.settings_sha256.as_str())
     {
         return refusing!(
             "[manifest_stale] the discovery manifest was \
              generated under different settings (manifest {:?}, current {}). Regenerate it \
-             with: python -m comsol_mcp.discovery_manifest generate --output <path>",
+             in the MCP Connection tab of Settings, or with: python -m \
+             comsol_mcp.discovery_manifest generate --output <path>",
             loaded.settings_sha256,
             startup.settings_sha256
         );
@@ -1074,6 +1555,21 @@ fn run() -> i32 {
             &[("record", claim.path.display().to_string())],
         );
     }
+    // The discovery manifest. An explicit one was read above. Otherwise the
+    // launcher maintains a cache in the runtime directory, so it is resolved
+    // after admission created that directory and proved its filesystem.
+    let (mut manifest, manifest_origin) = match explicit_manifest {
+        Some(manifest) => (Some(manifest), ManifestOrigin::Explicit),
+        None => resolve_cached_manifest(&startup),
+    };
+    let terminator = manifest
+        .as_ref()
+        .map(|m| m.terminator.clone())
+        .unwrap_or_else(|| if cfg!(windows) { "\r\n" } else { "\n" }.to_owned());
+    let latest_handshake = manifest
+        .as_ref()
+        .map(|m| m.latest_handshake.clone())
+        .unwrap_or_else(|| "2025-11-25".to_owned());
     let mut worker: Option<Worker> = None;
     // Filled after record_worker rewrites the record; the reader thread's
     // crash exit releases through it, so its bytes must match the record's
@@ -1210,23 +1706,67 @@ fn run() -> i32 {
                     let bring_up_era = era
                         .clone()
                         .unwrap_or(ClientEra::Handshake(latest_handshake.clone()));
-                    match spawn_worker(
-                        &out,
-                        &terminator,
-                        &bring_up_era,
-                        &worker_token,
-                        admission
+                    match spawn_worker(WorkerLaunch {
+                        out: &out,
+                        terminator: &terminator,
+                        era: &bring_up_era,
+                        worker_token: &worker_token,
+                        containment: admission
                             .as_ref()
                             .expect("admission was acquired before the worker")
                             .containment(),
                         watchdog_idle,
-                        std::sync::Arc::clone(&crash_release),
-                    ) {
+                        python_executable: startup.python_executable.as_deref(),
+                        crash_release: std::sync::Arc::clone(&crash_release),
+                    }) {
                         Ok(spawned) => {
                             diag::trace(
                                 "worker_spawned",
                                 &[("pid", spawned.worker_pid.to_string())],
                             );
+                            // The worker's own bring-up reply is the ground
+                            // truth for the bytes a manifest records. A
+                            // difference means the manifest was generated by a
+                            // server that is not the one running: stop using
+                            // it now, and drop a cache so the next start
+                            // regenerates it. An explicit manifest is not
+                            // touched; its owner regenerates it.
+                            let method = match bring_up_era {
+                                ClientEra::Handshake(_) => "initialize",
+                                ClientEra::Modern(_) => "server/discover",
+                            };
+                            let agreement = manifest.as_ref().and_then(|loaded| {
+                                bring_up_agrees(loaded, &bring_up_era, &spawned.bring_up_reply)
+                            });
+                            if let Some(agrees) = agreement {
+                                diag::trace(
+                                    "manifest_cross_check",
+                                    &[
+                                        ("method", method.to_owned()),
+                                        ("agrees", agrees.to_string()),
+                                    ],
+                                );
+                            }
+                            if agreement == Some(false) {
+                                let cached = manifest_origin == ManifestOrigin::Cache;
+                                eprintln!(
+                                    "comsol-mcp-shim: the discovery manifest disagrees with the \
+                                     running server: the worker's {method} reply differs from the \
+                                     recorded bytes{}",
+                                    if cached {
+                                        "; the cached manifest was removed and is regenerated at \
+                                         the next start"
+                                    } else {
+                                        "; regenerate it in the MCP Connection tab of Settings"
+                                    }
+                                );
+                                if cached {
+                                    let _ = std::fs::remove_file(
+                                        startup.runtime_dir.join(DISCOVERY_CACHE_FILE),
+                                    );
+                                }
+                                manifest = None;
+                            }
                             if let Some(claim) = admission.as_mut()
                                 && let Err(problem) = claim.record_worker(spawned.worker_pid)
                             {
@@ -1463,6 +2003,163 @@ mod tests {
         let hash = sha256_hex(canonical_json(&value).as_bytes());
         value["manifest_sha256"] = json!(hash);
         assert!(Manifest::from_value(value).is_err());
+    }
+
+    /// A manifest with the bindings the generator writes.
+    fn bound_manifest() -> Manifest {
+        let mut value = sample_manifest();
+        value["binding"] = json!({
+            "settings": {"sha256": "a".repeat(64)},
+            "package": {"package_version": admission::SHIM_VERSION},
+            "environment": {
+                "COMSOL_MCP_SETTINGS_PATH": {"present": true, "value": "D:/runtime/settings.json"},
+                "COMSOL_MCP_PROFILE": {"present": false, "value": null},
+            },
+        });
+        value.as_object_mut().unwrap().remove("manifest_sha256");
+        let hash = sha256_hex(canonical_json(&value).as_bytes());
+        value["manifest_sha256"] = json!(hash);
+        Manifest::from_value(value).expect("bound manifest is valid")
+    }
+
+    /// The cache check needs no Python: settings bytes, package version, and
+    /// every bound environment variable each keep a manifest usable or make
+    /// it stale. An unreadable variable counts as changed.
+    #[test]
+    fn a_manifest_stays_fresh_only_while_its_bindings_hold() {
+        let manifest = bound_manifest();
+        let sha = "a".repeat(64);
+        let lookup = |name: &str| match name {
+            "COMSOL_MCP_SETTINGS_PATH" => Some(Some("D:/runtime/settings.json".to_owned())),
+            "COMSOL_MCP_PROFILE" => Some(None),
+            _ => None,
+        };
+        assert_eq!(
+            manifest.staleness(&sha, admission::SHIM_VERSION, &lookup),
+            None
+        );
+        assert_eq!(
+            manifest
+                .staleness(&"b".repeat(64), admission::SHIM_VERSION, &lookup)
+                .as_deref(),
+            Some("the settings changed since it was generated")
+        );
+        assert!(
+            manifest
+                .staleness(&sha, "0.0.1", &lookup)
+                .is_some_and(|reason| reason.contains("package version"))
+        );
+        let moved = |name: &str| match name {
+            "COMSOL_MCP_SETTINGS_PATH" => Some(Some("E:/elsewhere/settings.json".to_owned())),
+            other => lookup(other),
+        };
+        assert_eq!(
+            manifest
+                .staleness(&sha, admission::SHIM_VERSION, &moved)
+                .as_deref(),
+            Some("the environment variable COMSOL_MCP_SETTINGS_PATH changed")
+        );
+        let appeared = |_: &str| Some(Some("x".to_owned()));
+        // Entries are visited in key order, so the profile variable is named.
+        assert_eq!(
+            manifest
+                .staleness(&sha, admission::SHIM_VERSION, &appeared)
+                .as_deref(),
+            Some("the environment variable COMSOL_MCP_PROFILE changed")
+        );
+        // A variable that cannot be read as text is not evidence of anything.
+        assert_eq!(
+            manifest
+                .staleness(&sha, admission::SHIM_VERSION, &|_: &str| None)
+                .as_deref(),
+            Some("the environment variable COMSOL_MCP_PROFILE changed")
+        );
+    }
+
+    /// The generator and the server serialize through the same code, so an
+    /// equal reply is the normal case. Only the content of `result` decides.
+    #[test]
+    fn the_bring_up_reply_is_compared_with_the_recorded_bytes() {
+        let manifest = Manifest::from_value(sample_manifest()).expect("manifest is valid");
+        let recorded = manifest
+            .lookup("handshake", "2025-11-25", "initialize", None)
+            .unwrap()
+            .clone();
+        let era = ClientEra::Handshake("2025-11-25".to_owned());
+        let reply =
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":\"shim-handshake\",\"result\":{recorded}}}\r\n");
+        assert_eq!(bring_up_agrees(&manifest, &era, &reply), Some(true));
+        let spaced = "{\"result\" : { }  , \"id\" : \"shim-handshake\", \"jsonrpc\": \"2.0\"}\n";
+        assert_eq!(bring_up_agrees(&manifest, &era, spaced), Some(true));
+        let other = "{\"jsonrpc\":\"2.0\",\"id\":\"shim-handshake\",\"result\":{\"tools\":[]}}";
+        assert_eq!(bring_up_agrees(&manifest, &era, other), Some(false));
+        // An unlisted handshake version answers as the latest one.
+        assert_eq!(
+            bring_up_agrees(
+                &manifest,
+                &ClientEra::Handshake("1999-01-01".into()),
+                &reply
+            ),
+            Some(true)
+        );
+        // The modern bring-up is `server/discover`.
+        let discover = manifest
+            .lookup("modern", "2026-07-28", "server/discover", None)
+            .unwrap()
+            .clone();
+        let modern =
+            format!("{{\"jsonrpc\":\"2.0\",\"id\":\"shim-handshake\",\"result\":{discover}}}");
+        assert_eq!(
+            bring_up_agrees(&manifest, &ClientEra::Modern("2026-07-28".into()), &modern),
+            Some(true)
+        );
+        // No recorded request, an unparseable reply, or a reply without a
+        // result is not a disagreement.
+        assert_eq!(
+            bring_up_agrees(&manifest, &ClientEra::Modern("2000-01-01".into()), &modern),
+            None
+        );
+        assert_eq!(bring_up_agrees(&manifest, &era, "not json"), None);
+        assert_eq!(
+            bring_up_agrees(
+                &manifest,
+                &era,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{}}"
+            ),
+            None
+        );
+    }
+
+    /// The worker command comes from the launch binding when the deployer
+    /// wrote one, and otherwise from the configured interpreter.
+    #[test]
+    fn the_worker_command_prefers_the_launch_binding() {
+        let python = std::path::Path::new(if cfg!(windows) {
+            "D:\\envs\\python.exe"
+        } else {
+            "/usr/bin/python3"
+        });
+        assert_eq!(
+            worker_command(
+                Some(r#"["D:/venv/python.exe","-m","comsol_mcp.server"]"#),
+                Some(python)
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+        assert_eq!(
+            worker_command(Some("  "), Some(python)).unwrap(),
+            vec![
+                python.to_string_lossy().into_owned(),
+                "-m".to_owned(),
+                "comsol_mcp.server".to_owned()
+            ]
+        );
+        let neither = worker_command(None, None).unwrap_err();
+        assert!(neither.contains(ENV_CHILD) && neither.contains("settings.python.executable"));
+        assert!(worker_command(Some("not json"), Some(python)).is_err());
+        assert!(worker_command(Some("[]"), Some(python)).unwrap().is_empty());
     }
 
     #[test]

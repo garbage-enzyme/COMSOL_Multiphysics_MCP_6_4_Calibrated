@@ -167,7 +167,7 @@ English (en)
 | `shim_binary.source.asset` | `null` | 该 SHA-256 对应的发布文件名。`shim_binary.source.kind` 为 `"github_release"` 时必需。 |
 | `shim_binary.source.digest` | `null` | 来源公布的摘要，等于 `shim_binary.sha256`。两者不同时来源记录被清空，并在 `settings_errors` 中报告。 |
 | `shim_binary.source.verified_at` | `null` | 上次核实的 UTC 时间，ISO 8601 格式，例如 `2026-11-16T09:41:07+00:00`。 |
-| `python.executable` | `null` | 运行服务器的 Python 解释器的绝对路径。填写一个不含环境变量引用和 `~` 的字面路径。仅当客户端启动命令已写明解释器时才可留空。 |
+| `python.executable` | `null` | 运行服务器的 Python 解释器的绝对路径。`transport` 为 `"python"` 时由独立启动器启动它；未设置 `COMSOL_MCP_SHIM_CHILD` 时它也是 worker。填写一个不含环境变量引用和 `~` 的字面路径。仅当客户端自己启动 `python -m comsol_mcp.server` 时才可留空。 |
 | `gui.language` | `"zh-cn"` | 只能是 `"en"`、`"zh-cn"` 或 `"zh-tw"`。 |
 | `gui.scale` | `"system"` | 可选 `"system"`、`"100"`、`"125"`、`"150"` 或 `"200"`。界面把数字显示为百分比。 |
 

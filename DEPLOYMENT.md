@@ -428,10 +428,15 @@ that the installed package and profile are the intended revision.
 
 ## 10. Optional Rust shim (experimental, 0.8.2)
 
-The Rust shim is an optional, separately distributed launcher. It answers
-static discovery (initialize, tools/list, ping, server/discover) from a
-generated manifest without starting Python, and spawns exactly one Python
-worker on the first forwarded request. Read the platform matrix at
+The Rust shim is an optional, separately distributed launcher. It is one
+entry point for both transports: the `transport` value in the settings
+document selects what it does. For `"python"` the shim starts
+`settings.python.executable -m comsol_mcp.server`, passes the protocol
+streams through, and exits with the exit code of that server. For `"shim"`
+it answers static discovery (initialize, tools/list, ping, server/discover)
+from a discovery manifest without starting Python, and spawns exactly one
+Python worker on the first forwarded request. A transport switch in Settings
+thus changes no client configuration. Read the platform matrix at
 `development_kit/release/shim_platform_matrix.json` for toolchains,
 triples, and licenses.
 
@@ -442,9 +447,22 @@ Facts and limits:
   installation changes by itself.
 - No auto-download happens. Obtain the binary for your platform, record its
   SHA-256 against the published build manifest, and verify it before use.
-- If the manifest or binary does not match the installed package identity,
-  the shim refuses to start. Remove the shim command and launch the Python
+- If the binary does not match the identity in the settings document, the
+  shim refuses to start. Remove the shim command and launch the Python
   entry point directly. The ordinary server behavior then stays the same.
+- Discovery manifest: with `COMSOL_MCP_DISCOVERY_MANIFEST` set, the generator
+  must have written the named file under the current settings bytes.
+  Otherwise the shim refuses to start. Without that variable, the shim keeps
+  `shim-discovery.json` in the runtime directory. The shim generates the file
+  with the configured interpreter when the file is missing or damaged, or
+  when another package version, other settings bytes, or other bound
+  environment variables made it. Generation takes a few seconds at the first
+  start after a change. The shim then answers discovery from that file. When
+  no manifest can be obtained, every request goes to the Python worker.
+- Manifest check at worker start: the worker's first reply must carry the
+  bytes the manifest records for that request. When the two differ, the shim
+  stops using the manifest for that session, reports this on stderr, and
+  generates the cache again at the next start.
 - If the worker exits while a request is pending, the client receives an
   error that the result is unknown, and the transport closes. Reconnect.
   The shim never respawns or replays automatically.
@@ -461,8 +479,11 @@ Facts and limits:
   unsupported: they break the POSIX quarantine release protocol. Use a
   native path, for example `$HOME/comsol_mcp_runtime`. Windows-native
   paths are unaffected.
-- Child-interpreter contract: point `COMSOL_MCP_SHIM_CHILD` at a real
-  interpreter executable. On Windows, a venv `python.exe` is a launcher
+- Worker command: the worker is the command in `COMSOL_MCP_SHIM_CHILD` when
+  the environment names that variable. Otherwise the worker is
+  `settings.python.executable -m comsol_mcp.server`. Child-interpreter
+  contract: point it at a real interpreter executable. On Windows, a venv
+  `python.exe` is a launcher
   that keeps a second stdout writer alive; if the underlying interpreter
   dies mid-stream, the session can wedge (no EOF, no data). If a launcher
   topology is unavoidable, arm the watchdog with

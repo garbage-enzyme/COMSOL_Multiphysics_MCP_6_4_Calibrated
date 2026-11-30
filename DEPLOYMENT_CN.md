@@ -351,10 +351,14 @@ profile 确实是目标修订。
 
 ## 10. 可选 Rust shim（实验性，0.8.2）
 
-Rust shim 是一个可选的、单独分发的启动器。它从生成的清单应答静态发现
-（initialize、tools/list、ping、server/discover），不启动 Python；在第一个
-需要转发的请求上恰好拉起一个 Python worker。工具链、目标三元组和许可证
-见 `development_kit/release/shim_platform_matrix.json`。
+Rust shim 是一个可选的、单独分发的启动器。它是两种传输方式共用的唯一
+入口：设置文件中的 `transport` 值决定它的行为。为 `"python"` 时，shim
+启动 `settings.python.executable -m comsol_mcp.server`，原样传递协议
+流，并以该服务器的退出码退出。为 `"shim"` 时，它从发现清单应答静态
+发现（initialize、tools/list、ping、server/discover），不启动 Python；在
+第一个需要转发的请求上恰好拉起一个 Python worker。因此，在设置界面切换
+传输方式不需要改动任何客户端配置。工具链、目标三元组和许可证见
+`development_kit/release/shim_platform_matrix.json`。
 
 事实与限制：
 
@@ -362,8 +366,18 @@ Rust shim 是一个可选的、单独分发的启动器。它从生成的清单�
   启动命令；现有安装不会被自动改变。
 - 不会自动下载。按平台获取二进制，对照已发布的构建清单记录并校验
   SHA-256 后再使用。
-- 清单或二进制与已安装包身份不符时，shim 拒绝启动。移除 shim 命令并
+- 二进制与设置文件中的身份不符时，shim 拒绝启动。移除 shim 命令并
   直接以 Python 入口启动，普通服务器行为不变。
+- 发现清单：设置了 `COMSOL_MCP_DISCOVERY_MANIFEST` 时，该文件必须是在
+  当前设置字节下生成的，否则 shim 拒绝启动。未设置该变量时，shim 在
+  运行目录中维护 `shim-discovery.json`。文件缺失或损坏，或者文件是在
+  另一个包版本、另一些设置字节或另一些已绑定的环境变量下生成的，
+  shim 就用配置的解释器重新生成它。变化之后的第一次启动需要几秒钟
+  生成时间。随后 shim 从该文件应答发现请求。拿不到任何清单时，所有
+  请求都交给 Python worker。
+- worker 启动时的清单核对：worker 的第一条应答必须与清单为该请求记录
+  的字节一致。两者不同时，shim 在本会话中不再使用该清单，在 stderr
+  中报告，并在下次启动时重新生成缓存。
 - worker 在请求未完成时退出：客户端收到"结果未知"错误，传输关闭。
   重连即可；shim 绝不自动重生或重放。
 - Windows：强杀 shim 会终止整个 worker 树（Job Object）。Linux 依赖
@@ -375,7 +389,10 @@ Rust shim 是一个可选的、单独分发的启动器。它从生成的清单�
   默默放行。WSL 的 Windows 挂载（如 /mnt/*，9p/DrvFs）不受支持：会
   破坏 POSIX 隔离释放协议。请使用原生路径，例如
   `$HOME/comsol_mcp_runtime`。Windows 原生路径不受影响。
-- 子解释器约束：`COMSOL_MCP_SHIM_CHILD` 必须指向真正的解释器可执行
+- worker 命令：设置了 `COMSOL_MCP_SHIM_CHILD` 时，worker 就是该变量
+  中的命令；否则 worker 是
+  `settings.python.executable -m comsol_mcp.server`。子解释器约束：它
+  必须指向真正的解释器可执行
   文件。Windows 上 venv 的 `python.exe` 是启动器，会保留第二个 stdout
   写端；若底层解释器在传输中途死亡，会话可能卡死（无 EOF、无数据）。
   如无法避开启动器拓扑，请设置 `COMSOL_MCP_SHIM_WATCHDOG_IDLE=<秒>`

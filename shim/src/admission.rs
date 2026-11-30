@@ -192,6 +192,173 @@ pub struct Startup {
     pub runtime_dir: PathBuf,
     pub executable: PathBuf,
     pub executable_sha256: String,
+    /// `settings.python.executable`: the interpreter that implements the
+    /// server. `None` when the document names none.
+    pub python_executable: Option<PathBuf>,
+}
+
+/// One settings snapshot as the launcher reads it: where it came from, the
+/// digest of its exact bytes, and the decoded document. Both transports
+/// start from this one read, so a change between two reads cannot mix.
+pub struct SettingsDocument {
+    path: PathBuf,
+    sha256: String,
+    value: Value,
+}
+
+impl SettingsDocument {
+    /// Read and decode the settings the environment names. Refuses an
+    /// unreadable, malformed, or wrongly versioned document before the
+    /// launcher starts any child or touches the runtime directory.
+    pub fn read() -> Result<SettingsDocument, Refusal> {
+        let Some(raw_path) = std::env::var_os(ENV_SETTINGS).filter(|v| !v.is_empty()) else {
+            return refusal(
+                "settings_unverifiable",
+                format!(
+                    "{ENV_SETTINGS} is not set. The launcher requires explicit settings to \
+                     verify its transport, binary identity and ownership domain."
+                ),
+            );
+        };
+        let settings_path = PathBuf::from(raw_path);
+        if !settings_path.is_absolute() {
+            return refusal(
+                "settings_unverifiable",
+                format!("{ENV_SETTINGS} must be an absolute path"),
+            );
+        }
+        let bytes = read_bounded(&settings_path).map_err(|error| Refusal {
+            code: "settings_unverifiable",
+            message: format!(
+                "cannot read settings file {}: {error}. The launcher refuses to start \
+                 without verified settings.",
+                settings_path.display()
+            ),
+        })?;
+        if bytes.is_empty() || bytes.len() > MAX_DOCUMENT_BYTES {
+            return refusal(
+                "settings_unverifiable",
+                format!(
+                    "settings file {} must contain 1..{MAX_DOCUMENT_BYTES} bytes",
+                    settings_path.display()
+                ),
+            );
+        }
+        let sha256 = sha256_hex(&bytes);
+        let value = parse_strict(&bytes).map_err(|problem| Refusal {
+            code: "settings_unverifiable",
+            message: format!(
+                "settings file {} is not valid JSON ({problem}). The launcher refuses to \
+                 start with malformed or ambiguous settings.",
+                settings_path.display()
+            ),
+        })?;
+        if !value.is_object() {
+            return refusal(
+                "settings_unverifiable",
+                format!(
+                    "settings file {} is not a JSON object",
+                    settings_path.display()
+                ),
+            );
+        }
+        let document = SettingsDocument {
+            path: settings_path,
+            sha256,
+            value,
+        };
+        let declared = document.value.get("schema_version").and_then(Value::as_str);
+        if document.value.get("schema_name").and_then(Value::as_str) != Some(SETTINGS_SCHEMA)
+            || !settings_version_is_readable(declared)
+        {
+            return refusal(
+                "transport_setting_invalid",
+                format!(
+                    "settings {} must declare {SETTINGS_SCHEMA} {}",
+                    document.path.display(),
+                    READABLE_SETTINGS_VERSIONS.join(" or ")
+                ),
+            );
+        }
+        Ok(document)
+    }
+
+    /// The transport the document selects. An absent value selects "python",
+    /// as it does in `comsol_mcp.settings`.
+    pub fn transport(&self) -> Result<&str, Refusal> {
+        let source = self.path.display();
+        let Some(value) = self.value.get("transport") else {
+            return Ok("python");
+        };
+        let Value::String(text) = value else {
+            return refusal(
+                "transport_setting_invalid",
+                format!("settings.transport in {source} must be \"python\" or \"shim\""),
+            );
+        };
+        match text.trim().to_ascii_lowercase().as_str() {
+            "python" => Ok("python"),
+            "shim" => Ok("shim"),
+            other => refusal(
+                "transport_setting_invalid",
+                format!(
+                    "settings.transport in {source} is {other:?}; it must be \"python\" or \"shim\""
+                ),
+            ),
+        }
+    }
+
+    /// `settings.python.executable`, or `None` when the document names none.
+    /// The launcher starts the file it is given, so the value has to be one
+    /// literal absolute path: no environment reference and no home-directory
+    /// shorthand, which only Python could expand.
+    pub fn python_executable(&self) -> Result<Option<PathBuf>, Refusal> {
+        python_executable_of(&self.value, &self.path)
+    }
+
+    /// The file the bytes came from.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Whether a declared settings version is one this launcher reads.
+fn settings_version_is_readable(declared: Option<&str>) -> bool {
+    declared.is_some_and(|version| READABLE_SETTINGS_VERSIONS.contains(&version))
+}
+
+fn python_executable_of(
+    settings: &Value,
+    settings_path: &Path,
+) -> Result<Option<PathBuf>, Refusal> {
+    let Some(value) = settings.pointer("/python/executable") else {
+        return Ok(None);
+    };
+    let Value::Null = value else {
+        let text = value.as_str().filter(|text| is_literal_absolute_path(text));
+        return match text {
+            Some(text) => Ok(Some(PathBuf::from(text))),
+            None => refusal(
+                "transport_setting_invalid",
+                format!(
+                    "settings.python.executable in {} must be one literal absolute path without \
+                     environment references, or null",
+                    settings_path.display()
+                ),
+            ),
+        };
+    };
+    Ok(None)
+}
+
+/// One literal absolute path: the launcher cannot expand anything.
+fn is_literal_absolute_path(value: &str) -> bool {
+    !value.is_empty()
+        && value == value.trim()
+        && !value.chars().any(char::is_control)
+        && !value.contains('%')
+        && !value.starts_with('~')
+        && Path::new(value).is_absolute()
 }
 
 /// A literal absolute ASCII path: what both entry points resolve alike.
@@ -388,104 +555,25 @@ fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Read one settings snapshot and verify every startup identity it names.
-pub fn startup() -> Result<Startup, Refusal> {
-    let Some(raw_path) = std::env::var_os(ENV_SETTINGS).filter(|v| !v.is_empty()) else {
-        return refusal(
-            "settings_unverifiable",
-            format!(
-                "{ENV_SETTINGS} is not set. The shim requires explicit settings to \
-                 verify its transport, binary identity and ownership domain."
-            ),
-        );
-    };
-    let settings_path = PathBuf::from(raw_path);
-    if !settings_path.is_absolute() {
-        return refusal(
-            "settings_unverifiable",
-            format!("{ENV_SETTINGS} must be an absolute path"),
-        );
-    }
-    let bytes = read_bounded(&settings_path).map_err(|error| Refusal {
-        code: "settings_unverifiable",
-        message: format!(
-            "cannot read settings file {}: {error}. The shim refuses to start \
-             without verified settings.",
-            settings_path.display()
-        ),
-    })?;
-    if bytes.is_empty() || bytes.len() > MAX_DOCUMENT_BYTES {
-        return refusal(
-            "settings_unverifiable",
-            format!(
-                "settings file {} must contain 1..{MAX_DOCUMENT_BYTES} bytes",
-                settings_path.display()
-            ),
-        );
-    }
-    let settings_sha256 = sha256_hex(&bytes);
-    let settings = parse_strict(&bytes).map_err(|problem| Refusal {
-        code: "settings_unverifiable",
-        message: format!(
-            "settings file {} is not valid JSON ({problem}). The shim refuses to \
-             start with malformed or ambiguous settings.",
-            settings_path.display()
-        ),
-    })?;
-    if !settings.is_object() {
-        return refusal(
-            "settings_unverifiable",
-            format!(
-                "settings file {} is not a JSON object",
-                settings_path.display()
-            ),
-        );
-    }
+/// Verify every startup identity a shim-transport settings snapshot names:
+/// the binary identity bound to this running image and the ownership domain.
+/// The caller has already read and decoded the document and found that it
+/// selects shim transport.
+pub fn startup_for(document: &SettingsDocument) -> Result<Startup, Refusal> {
+    let settings_path = &document.path;
+    let settings_sha256 = document.sha256.clone();
+    let settings = &document.value;
     let source = settings_path.display();
-    let declared_version = settings.get("schema_version").and_then(Value::as_str);
-    if settings.get("schema_name").and_then(Value::as_str) != Some(SETTINGS_SCHEMA)
-        || !declared_version.is_some_and(|version| READABLE_SETTINGS_VERSIONS.contains(&version))
-    {
+    if document.transport()? != "shim" {
+        // The launcher starts the Python server itself for "python".
         return refusal(
-            "transport_setting_invalid",
+            "transport_mode_mismatch",
             format!(
-                "settings {source} must declare {SETTINGS_SCHEMA} {} for shim transport",
-                READABLE_SETTINGS_VERSIONS.join(" or ")
+                "settings select transport 'python' but this host is 'shim'. \
+                 Launch the configured launcher, or change the transport setting. \
+                 Settings: {source}"
             ),
         );
-    }
-
-    let configured = match settings.get("transport") {
-        None => "python".to_owned(),
-        Some(Value::String(text)) => text.trim().to_ascii_lowercase(),
-        Some(_) => {
-            return refusal(
-                "transport_setting_invalid",
-                format!("settings.transport in {source} must be \"python\" or \"shim\""),
-            );
-        }
-    };
-    match configured.as_str() {
-        "shim" => {}
-        "python" => {
-            return refusal(
-                "transport_mode_mismatch",
-                format!(
-                    "settings select transport 'python' but this host is 'shim'. \
-                     Correct the client launch command (launch the Python entry \
-                     point) or change the transport setting. Settings: {source}"
-                ),
-            );
-        }
-        other => {
-            return refusal(
-                "transport_setting_invalid",
-                format!(
-                    "settings.transport in {source} is {other:?}; it must be \
-                     \"python\" or \"shim\""
-                ),
-            );
-        }
     }
 
     let binary = settings.get("shim_binary").and_then(Value::as_object);
@@ -633,11 +721,12 @@ pub fn startup() -> Result<Startup, Refusal> {
         );
     }
     Ok(Startup {
-        settings_path,
+        settings_path: settings_path.clone(),
         settings_sha256,
         runtime_dir,
         executable: running,
         executable_sha256,
+        python_executable: python_executable_of(settings, settings_path)?,
     })
 }
 
@@ -1708,6 +1797,89 @@ mod tests {
         assert!(!is_concrete_runtime_path("~/runtime"));
         assert!(!is_concrete_runtime_path(" D:/runtime"));
         assert!(!is_concrete_runtime_path("relative/runtime"));
+    }
+
+    fn document_with(value: Value) -> SettingsDocument {
+        SettingsDocument {
+            path: PathBuf::from(if cfg!(windows) {
+                "D:/mcp_tests/settings.json"
+            } else {
+                "/tmp/settings.json"
+            }),
+            sha256: "a".repeat(64),
+            value,
+        }
+    }
+
+    #[test]
+    fn both_settings_versions_are_readable_and_no_other() {
+        assert!(settings_version_is_readable(Some("1.4.0")));
+        assert!(settings_version_is_readable(Some("1.5.0")));
+        assert!(!settings_version_is_readable(Some("1.3.0")));
+        assert!(!settings_version_is_readable(Some("1.6.0")));
+        assert!(!settings_version_is_readable(None));
+    }
+
+    #[test]
+    fn the_transport_is_read_like_python_reads_it() {
+        let transport = |value: Option<Value>| {
+            let mut document = serde_json::Map::new();
+            if let Some(value) = value {
+                document.insert("transport".to_owned(), value);
+            }
+            document_with(Value::Object(document))
+                .transport()
+                .map(str::to_owned)
+        };
+        assert_eq!(transport(None).unwrap(), "python");
+        assert_eq!(transport(Some(json!("shim"))).unwrap(), "shim");
+        assert_eq!(transport(Some(json!(" SHIM "))).unwrap(), "shim");
+        assert_eq!(transport(Some(json!("Python"))).unwrap(), "python");
+        let unknown = transport(Some(json!("grpc"))).unwrap_err();
+        assert_eq!(unknown.code, "transport_setting_invalid");
+        assert!(unknown.message.contains("\"python\" or \"shim\""));
+        let wrong_type = transport(Some(json!(1))).unwrap_err();
+        assert_eq!(wrong_type.code, "transport_setting_invalid");
+    }
+
+    #[test]
+    fn the_python_executable_is_one_literal_absolute_path_or_nothing() {
+        let executable = |value: Option<Value>| {
+            let mut document = serde_json::Map::new();
+            if let Some(value) = value {
+                document.insert("python".to_owned(), json!({"executable": value}));
+            }
+            document_with(Value::Object(document))
+                .python_executable()
+                .map(|path| path.map(|path| path.to_string_lossy().into_owned()))
+        };
+        let absolute = if cfg!(windows) {
+            "D:\\envs\\comsol-mcp\\python.exe"
+        } else {
+            "/opt/envs/comsol-mcp/bin/python"
+        };
+        assert_eq!(executable(None).unwrap(), None);
+        assert_eq!(executable(Some(Value::Null)).unwrap(), None);
+        assert_eq!(
+            executable(Some(json!(absolute))).unwrap().as_deref(),
+            Some(absolute)
+        );
+        for unusable in [
+            json!("python"),
+            json!("envs/python"),
+            json!("%LOCALAPPDATA%/envs/python.exe"),
+            json!("~/envs/python"),
+            json!(" D:/envs/python.exe"),
+            json!(""),
+            json!(5),
+        ] {
+            let refusal = executable(Some(unusable.clone())).unwrap_err();
+            assert_eq!(refusal.code, "transport_setting_invalid", "{unusable:?}");
+            assert!(
+                refusal.message.contains("settings.python.executable"),
+                "{unusable:?}"
+            );
+        }
     }
 
     #[test]

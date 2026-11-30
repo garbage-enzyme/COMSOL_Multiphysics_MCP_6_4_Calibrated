@@ -26,6 +26,17 @@
 //!   `COMSOL_MCP_SHIM_WATCHDOG_IDLE` is set; and with the watchdog armed,
 //!   a true EOF still owns the close (exit 3, one unknown answer).
 //!
+//! Launcher controls (0.8.3): the settings document selects the transport.
+//! For `python` the launcher passes the streams and the exit code of the
+//! Python server through and acquires nothing, and it refuses when the
+//! document names no interpreter. For `shim` without a manifest in the
+//! environment the launcher generates a discovery cache with the configured
+//! interpreter, hits it on the next start, and regenerates it after the
+//! settings change; it starts the worker under that interpreter when no
+//! worker binding is set; and it drops a cache whose recorded bytes the
+//! worker's own bring-up reply contradicts. An explicit manifest keeps its
+//! contract: one generated under other settings refuses.
+//!
 //! Platform note: on Windows a dead host's registry job dies with its last
 //! handle (WIN-CONTAIN-01), so a kept record stays operator-recoverable and
 //! automatic recovery after host death is a POSIX-session property only;
@@ -49,6 +60,17 @@ fn main() {
     {
         std::process::exit(fixture(mode, &arguments[2..]));
     }
+    // The launcher controls start this executable as a stand-in interpreter
+    // (`python.executable`). The shim then asks it for the Python server or
+    // the manifest generator, exactly as it asks a real interpreter.
+    if arguments.get(1).map(String::as_str) == Some("-m") {
+        let code = match arguments.get(2).map(String::as_str) {
+            Some("comsol_mcp.server") => stand_in_server(),
+            Some("comsol_mcp.discovery_manifest") => stand_in_generator(&arguments[3..]),
+            _ => 2,
+        };
+        std::process::exit(code);
+    }
     type Check = fn() -> Result<(), String>;
     let checks: &[(&str, Check)] = &[
         (
@@ -58,6 +80,30 @@ fn main() {
         (
             "reply_then_die_answers_exactly_once",
             reply_then_die_answers_exactly_once,
+        ),
+        (
+            "python_transport_passes_streams_and_exit_code_through",
+            python_transport_passes_streams_and_exit_code_through,
+        ),
+        (
+            "python_transport_without_an_interpreter_refuses",
+            python_transport_without_an_interpreter_refuses,
+        ),
+        (
+            "shim_cache_is_generated_then_hit_then_regenerated",
+            shim_cache_is_generated_then_hit_then_regenerated,
+        ),
+        (
+            "shim_worker_defaults_to_the_configured_interpreter_and_agrees",
+            shim_worker_defaults_to_the_configured_interpreter_and_agrees,
+        ),
+        (
+            "a_disagreeing_manifest_is_dropped_for_the_rest_of_the_session",
+            a_disagreeing_manifest_is_dropped_for_the_rest_of_the_session,
+        ),
+        (
+            "an_explicit_stale_manifest_still_refuses",
+            an_explicit_stale_manifest_still_refuses,
         ),
         (
             "watchdog_closes_when_the_reported_interpreter_dies",
@@ -352,8 +398,221 @@ fn fixture(mode: &str, arguments: &[String]) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
+// Stand-in interpreter (the launcher controls set it as python.executable)
+// ---------------------------------------------------------------------------
+
+/// The `result` the stand-in server answers to `initialize`. The stand-in
+/// generator records the same bytes, so the launcher's bring-up check agrees
+/// unless a control changes one side on purpose.
+const STAND_IN_INITIALIZE: &str = r#"{"protocolVersion":"2025-11-25","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"stand-in-server","version":"0.0.0"},"instructions":"stand-in server for the launcher controls"}"#;
+const STAND_IN_TOOLS: &str = r#"{"tools":[{"name":"stand_in_tool","description":"stand-in tool","inputSchema":{"type":"object","properties":{}}}]}"#;
+
+/// `python -m comsol_mcp.server`: answer each request, exit 0 on EOF. With
+/// `STAND_IN_EXIT_CODE` set, exit with that code after the first answer.
+fn stand_in_server() -> i32 {
+    let stdin = std::io::stdin();
+    let exit_code = std::env::var("STAND_IN_EXIT_CODE")
+        .ok()
+        .and_then(|text| text.parse::<i32>().ok());
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = message.get("id") else {
+            continue;
+        };
+        let result = if message.get("method").and_then(Value::as_str) == Some("initialize") {
+            serde_json::from_str(STAND_IN_INITIALIZE).expect("stand-in initialize")
+        } else {
+            json!({"served_by": "worker"})
+        };
+        println!("{}", json!({"jsonrpc": "2.0", "id": id, "result": result}));
+        let _ = std::io::stdout().flush();
+        if let Some(code) = exit_code {
+            return code;
+        }
+    }
+    0
+}
+
+fn sha256_text(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Compute the body hash the way the generator and the shim both do: the
+/// sorted-key compact JSON of everything but `manifest_sha256`.
+fn seal_manifest(mut manifest: Value) -> Value {
+    let mut body = manifest.clone();
+    body.as_object_mut()
+        .expect("manifest object")
+        .remove("manifest_sha256");
+    manifest["manifest_sha256"] = json!(sha256_text(
+        &serde_json::to_string(&body).expect("canonical body")
+    ));
+    manifest
+}
+
+/// One manifest bound to the settings the environment names.
+fn stand_in_manifest() -> Value {
+    let settings_path = std::env::var("COMSOL_MCP_SETTINGS_PATH").expect("settings path");
+    let initialize = sha256_text(STAND_IN_INITIALIZE);
+    let tools = sha256_text(STAND_IN_TOOLS);
+    let ping = sha256_text("{}");
+    seal_manifest(json!({
+        "schema_name": "comsol_mcp.discovery_manifest",
+        "schema_version": "1.0.0",
+        "binding": {
+            "settings": {
+                "source": "environment",
+                "path": settings_path,
+                "sha256": sha256_file(Path::new(&settings_path)),
+            },
+            "package": {"package_version": env!("CARGO_PKG_VERSION")},
+            "environment": {
+                "COMSOL_MCP_SETTINGS_PATH": {"present": true, "value": settings_path},
+            },
+        },
+        "selection": {"profile": "stand-in"},
+        "wire": {"stdio_line_terminator": "\n", "encoding": "utf-8"},
+        "negotiation": {
+            "handshake_versions": ["2025-11-25"],
+            "modern_versions": [],
+            "unlisted_handshake_version_answers_as": "2025-11-25",
+        },
+        "responses": [
+            {"era": "handshake", "protocol_version": "2025-11-25", "method": "initialize", "cursor": null, "result_sha256": initialize},
+            {"era": "handshake", "protocol_version": "2025-11-25", "method": "tools/list", "cursor": null, "result_sha256": tools},
+            {"era": "handshake", "protocol_version": "2025-11-25", "method": "ping", "cursor": null, "result_sha256": ping},
+        ],
+        "payloads": {initialize: STAND_IN_INITIALIZE, tools: STAND_IN_TOOLS, ping: "{}"},
+    }))
+}
+
+/// `python -m comsol_mcp.discovery_manifest generate --output <path>`.
+fn stand_in_generator(arguments: &[String]) -> i32 {
+    let Some(position) = arguments.iter().position(|text| text == "--output") else {
+        eprintln!("stand-in generator: no --output");
+        return 2;
+    };
+    let Some(output) = arguments.get(position + 1) else {
+        eprintln!("stand-in generator: --output has no path");
+        return 2;
+    };
+    let manifest = stand_in_manifest();
+    if let Some(directory) = Path::new(output).parent() {
+        let _ = std::fs::create_dir_all(directory);
+    }
+    match std::fs::write(output, serde_json::to_string(&manifest).expect("manifest")) {
+        Ok(()) => 0,
+        Err(problem) => {
+            eprintln!("stand-in generator: cannot write {output}: {problem}");
+            2
+        }
+    }
+}
+
+/// Rewrite the cached manifest so that it is still consistent and bound to
+/// this startup, but records other initialize bytes than the server answers.
+fn tamper_cached_initialize(cache: &Path) {
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(cache).expect("read cache")).expect("cache is JSON");
+    let old = manifest["responses"]
+        .as_array()
+        .expect("responses")
+        .iter()
+        .find(|row| row["method"] == json!("initialize"))
+        .expect("initialize row")["result_sha256"]
+        .as_str()
+        .expect("digest")
+        .to_owned();
+    let mut payload: Value = serde_json::from_str(STAND_IN_INITIALIZE).expect("payload");
+    payload["serverInfo"]["name"] = json!("other-server");
+    let text = serde_json::to_string(&payload).expect("payload text");
+    let new = sha256_text(&text);
+    let payloads = manifest["payloads"].as_object_mut().expect("payloads");
+    payloads.remove(&old);
+    payloads.insert(new.clone(), json!(text));
+    let row = manifest["responses"]
+        .as_array_mut()
+        .expect("responses")
+        .iter_mut()
+        .find(|row| row["method"] == json!("initialize"))
+        .expect("initialize row");
+    row["result_sha256"] = json!(new);
+    let manifest = seal_manifest(manifest);
+    std::fs::write(cache, serde_json::to_string(&manifest).expect("manifest"))
+        .expect("write cache");
+}
+
+// ---------------------------------------------------------------------------
 // Harness
 // ---------------------------------------------------------------------------
+
+/// Spawn the shim for a launcher control: no worker binding and no manifest
+/// in the environment (the caller adds what its case needs), the settings
+/// document the caller built, and a trace file whose path is returned.
+fn spawn_launcher(home: &Path, settings: &Value, extra: &[(&str, &str)]) -> (Session, PathBuf) {
+    let path = home.join("settings.json");
+    std::fs::write(&path, serde_json::to_string(settings).expect("settings"))
+        .expect("write settings");
+    let mut environment: Vec<(String, String)> = std::env::vars()
+        .filter(|(key, _)| !key.starts_with("COMSOL_MCP_"))
+        .collect();
+    // One trace file per session: the shim appends to the file it is given.
+    static SESSIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let trace = home.join(format!(
+        "trace-{}.log",
+        SESSIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    environment.push((
+        "COMSOL_MCP_SETTINGS_PATH".to_owned(),
+        path.to_string_lossy().into_owned(),
+    ));
+    environment.push((
+        "COMSOL_MCP_RUNTIME_DIR".to_owned(),
+        home.join("runtime").to_string_lossy().into_owned(),
+    ));
+    environment.push((
+        "COMSOL_MCP_SHIM_TRACE".to_owned(),
+        trace.to_string_lossy().into_owned(),
+    ));
+    for (key, value) in extra {
+        environment.push(((*key).to_owned(), (*value).to_owned()));
+    }
+    (spawn_with_environment(&environment), trace)
+}
+
+/// A settings document for the launcher controls. `python` is the stand-in
+/// interpreter, or `None`.
+fn launcher_settings(home: &Path, transport: &str, python: Option<&str>) -> Value {
+    let runtime = home.join("runtime");
+    json!({
+        "schema_name": "comsol_mcp.settings",
+        "schema_version": "1.5.0",
+        "transport": transport,
+        "shim_binary": {
+            "path": SHIM,
+            "sha256": sha256_file(Path::new(SHIM)),
+            "version": env!("CARGO_PKG_VERSION"),
+            "platform": env!("COMSOL_MCP_SHIM_TARGET"),
+        },
+        "runtime": {"directory": runtime.to_string_lossy()},
+        "python": {"executable": python},
+    })
+}
+
+fn stand_in_interpreter() -> String {
+    std::env::current_exe()
+        .expect("own exe")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn cache_path(home: &Path) -> PathBuf {
+    home.join("runtime").join("shim-discovery.json")
+}
 
 /// The shim's stderr is drained live from session start: the fixture
 /// worker inherits that pipe, so a post-exit drain would block until every
@@ -432,10 +691,14 @@ fn spawn_shim_with_env(home: &Path, worker_mode: &str, extra: &[(&str, &str)]) -
     for (key, value) in extra {
         environment.push(((*key).to_owned(), (*value).to_owned()));
     }
+    spawn_with_environment(&environment)
+}
+
+fn spawn_with_environment(environment: &[(String, String)]) -> Session {
     let mut command = Command::new(SHIM);
     command
         .env_clear()
-        .envs(environment)
+        .envs(environment.iter().cloned())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1297,4 +1560,334 @@ fn non_native_runtime_is_refused_before_mutation() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Launcher controls (0.8.3: one entry point, the settings select the
+// transport, and the launcher maintains the discovery manifest)
+// ---------------------------------------------------------------------------
+
+/// Read what a session traced, as `(event, facts)` pairs.
+fn trace_events(trace: &Path) -> Vec<(String, String)> {
+    std::fs::read_to_string(trace)
+        .expect("trace file")
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(4, ' ');
+            let _millis = parts.next()?;
+            let _pid = parts.next()?;
+            Some((
+                parts.next()?.to_owned(),
+                parts.next().unwrap_or("").to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn expect(condition: bool, problem: &str) -> Result<(), String> {
+    if condition {
+        Ok(())
+    } else {
+        Err(problem.to_owned())
+    }
+}
+
+fn stand_in_initialize_result() -> Value {
+    serde_json::from_str(STAND_IN_INITIALIZE).expect("stand-in initialize")
+}
+
+fn call_stand_in_tool(session: &mut Session, id: i64) -> Value {
+    session.send(&json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "stand_in_tool", "arguments": {}}
+    }));
+    session.read()
+}
+
+/// Transport "python": the launcher is transparent. The server's replies and
+/// exit code come back unchanged, and the launcher acquires nothing.
+fn python_transport_passes_streams_and_exit_code_through() -> Result<(), String> {
+    let home = case_dir("python-launch");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "python", Some(&python));
+    let (mut session, trace) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut session, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("the server's initialize did not come through: {reply}"),
+    )?;
+    session.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let reply = session.read();
+    expect(
+        reply["result"]["served_by"] == json!("worker"),
+        &format!("the server's tools/list did not come through: {reply}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(
+        code == 0,
+        &format!("expected the server's exit code 0, got {code}: {stderr}"),
+    )?;
+    let events: Vec<String> = trace_events(&trace)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect();
+    expect(
+        events.contains(&"python_launch".to_owned()) && events.contains(&"python_exit".to_owned()),
+        &format!("the launcher did not record the Python start and exit: {events:?}"),
+    )?;
+    expect(
+        !events.iter().any(|event| {
+            [
+                "admission_acquired",
+                "worker_spawned",
+                "manifest_cache",
+                "refused",
+            ]
+            .contains(&event.as_str())
+        }),
+        &format!("the launcher ran a shim path for transport python: {events:?}"),
+    )?;
+    expect(
+        !lock_path(&home).exists(),
+        "the launcher left an admission record for transport python",
+    )?;
+
+    // The server's own exit code is the launcher's.
+    let (mut session, _) = spawn_launcher(&home, &settings, &[("STAND_IN_EXIT_CODE", "7")]);
+    let reply = initialize(&mut session, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("the server's initialize did not come through: {reply}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(
+        code == 7,
+        &format!("expected the server's exit code 7, got {code}: {stderr}"),
+    )
+}
+
+fn python_transport_without_an_interpreter_refuses() -> Result<(), String> {
+    let home = case_dir("python-missing");
+    let settings = launcher_settings(&home, "python", None);
+    let (mut session, _) = spawn_launcher(&home, &settings, &[]);
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(
+        code == 2 && stderr.contains("python_executable_missing"),
+        &format!("expected refusal [python_executable_missing] with exit 2, got {code}: {stderr}"),
+    )?;
+    expect(
+        !lock_path(&home).exists(),
+        "a refusing launcher touched the runtime directory",
+    )
+}
+
+/// No manifest in the environment: the launcher maintains the cache. The
+/// first start generates it with the configured interpreter and answers
+/// discovery from it without a worker; the second start hits it; changed
+/// settings regenerate it instead of refusing the start.
+fn shim_cache_is_generated_then_hit_then_regenerated() -> Result<(), String> {
+    let home = case_dir("shim-cache");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+
+    let (mut session, trace) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut session, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("discovery was not served from the generated cache: {reply}"),
+    )?;
+    session.send(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+    let reply = session.read();
+    expect(
+        reply["result"]["tools"][0]["name"] == json!("stand_in_tool"),
+        &format!("tools/list was not served from the generated cache: {reply}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    let events = trace_events(&trace);
+    expect(
+        events
+            .iter()
+            .any(|(event, facts)| event == "manifest_cache" && facts == "state=regenerated"),
+        &format!("the cache was not recorded as regenerated: {events:?}"),
+    )?;
+    expect(
+        !events.iter().any(|(event, _)| event == "worker_spawned"),
+        &format!("discovery started a worker: {events:?}"),
+    )?;
+    expect(
+        cache_path(&home).is_file(),
+        "the cache file was not written",
+    )?;
+    expect(
+        !lock_path(&home).exists(),
+        "the record was kept after a clean close",
+    )?;
+
+    let (mut session, trace) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut session, 1);
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    let events = trace_events(&trace);
+    expect(
+        reply["result"] == stand_in_initialize_result()
+            && events
+                .iter()
+                .any(|(event, facts)| event == "manifest_cache" && facts == "state=hit"),
+        &format!("the second start did not hit the cache: {events:?}"),
+    )?;
+
+    let mut changed = settings.clone();
+    changed["_comment"] = json!("changed after the cache was generated");
+    let (mut session, trace) = spawn_launcher(&home, &changed, &[]);
+    let reply = initialize(&mut session, 1);
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    let states: Vec<String> = trace_events(&trace)
+        .into_iter()
+        .filter(|(event, _)| event == "manifest_cache")
+        .map(|(_, facts)| facts)
+        .collect();
+    expect(
+        reply["result"] == stand_in_initialize_result()
+            && states.len() == 2
+            && states[0].starts_with("state=unusable reason=the settings changed")
+            && states[1] == "state=regenerated",
+        &format!("changed settings did not regenerate the cache: {states:?}"),
+    )?;
+    expect(
+        !stderr.contains("manifest_stale"),
+        &format!("the default cache refused the start: {stderr}"),
+    )
+}
+
+/// No worker binding in the environment: the worker is the Python server
+/// under the configured interpreter, and its own bring-up reply agrees with
+/// the manifest the discovery came from.
+fn shim_worker_defaults_to_the_configured_interpreter_and_agrees() -> Result<(), String> {
+    let home = case_dir("shim-worker-default");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let (mut session, trace) = spawn_launcher(&home, &settings, &[]);
+    let _ = initialize(&mut session, 1);
+    let reply = call_stand_in_tool(&mut session, 3);
+    expect(
+        reply["result"]["served_by"] == json!("worker"),
+        &format!("the tool call was not served by the worker: {reply}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    let events = trace_events(&trace);
+    expect(
+        events.iter().any(|(event, _)| event == "worker_spawned")
+            && events.iter().any(|(event, facts)| {
+                event == "manifest_cross_check" && facts == "method=initialize agrees=true"
+            }),
+        &format!(
+            "the worker was not started from the settings, or the check did not agree: {events:?}"
+        ),
+    )?;
+    expect(
+        !lock_path(&home).exists(),
+        "the record was kept after a clean close",
+    )
+}
+
+/// A manifest that is consistent and bound to this startup but records other
+/// bytes than the server answers: discovery may have used it until the worker
+/// ran. From the disagreement on, the session goes through the worker, the
+/// cache is removed for the next start, and the session still ends clean.
+fn a_disagreeing_manifest_is_dropped_for_the_rest_of_the_session() -> Result<(), String> {
+    let home = case_dir("shim-disagree");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let (mut session, _) = spawn_launcher(&home, &settings, &[]);
+    let _ = initialize(&mut session, 1);
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(
+        code == 0,
+        &format!("the seeding session failed: {code}: {stderr}"),
+    )?;
+    tamper_cached_initialize(&cache_path(&home));
+
+    let (mut session, trace) = spawn_launcher(&home, &settings, &[]);
+    let first = initialize(&mut session, 1);
+    expect(
+        first["result"]["serverInfo"]["name"] == json!("other-server"),
+        &format!("the tampered manifest was not the one in use: {first}"),
+    )?;
+    let reply = call_stand_in_tool(&mut session, 3);
+    expect(
+        reply["result"]["served_by"] == json!("worker"),
+        &format!("the tool call was not served after the disagreement: {reply}"),
+    )?;
+    let second = initialize(&mut session, 4);
+    expect(
+        second["result"]["serverInfo"]["name"] == json!("stand-in-server"),
+        &format!("a later request still used the dropped manifest: {second}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    expect(
+        stderr.contains("disagrees with the running server"),
+        &format!("the disagreement was not reported: {stderr}"),
+    )?;
+    let events = trace_events(&trace);
+    expect(
+        events.iter().any(|(event, facts)| {
+            event == "manifest_cross_check" && facts == "method=initialize agrees=false"
+        }),
+        &format!("the check did not record the disagreement: {events:?}"),
+    )?;
+    expect(
+        !cache_path(&home).exists(),
+        "the cache that disagreed was left for the next start",
+    )?;
+    expect(
+        !lock_path(&home).exists(),
+        "the record was kept after a clean close",
+    )
+}
+
+/// An explicit manifest keeps its contract: one generated under other
+/// settings refuses the start.
+fn an_explicit_stale_manifest_still_refuses() -> Result<(), String> {
+    let home = case_dir("shim-explicit-stale");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let settings_path = home.join("settings.json");
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string(&settings).expect("settings"),
+    )
+    .expect("write settings");
+    let manifest = home.join("explicit.json");
+    let status = Command::new(&python)
+        .args([
+            "-m",
+            "comsol_mcp.discovery_manifest",
+            "generate",
+            "--output",
+        ])
+        .arg(&manifest)
+        .env("COMSOL_MCP_SETTINGS_PATH", &settings_path)
+        .status()
+        .expect("stand-in generator runs");
+    expect(
+        status.success() && manifest.is_file(),
+        "the stand-in generator did not write the explicit manifest",
+    )?;
+
+    let mut changed = settings.clone();
+    changed["_comment"] = json!("changed after the explicit manifest was generated");
+    let (mut session, _) = spawn_launcher(
+        &home,
+        &changed,
+        &[("COMSOL_MCP_DISCOVERY_MANIFEST", &manifest.to_string_lossy())],
+    );
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(
+        code == 2 && stderr.contains("manifest_stale"),
+        &format!("expected refusal [manifest_stale] with exit 2, got {code}: {stderr}"),
+    )
 }
