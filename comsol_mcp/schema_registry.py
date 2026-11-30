@@ -60,6 +60,7 @@ from comsol_mcp.host_admission import (
     HOST_ADMISSION_SCHEMA,
     HOST_ADMISSION_VERSION,
 )
+from comsol_mcp.release_source import RELEASE_METADATA_SCHEMA, RELEASE_METADATA_VERSION
 from comsol_mcp.settings_gui_handshake import HANDSHAKE_SCHEMA, HANDSHAKE_VERSION
 from comsol_mcp.shared_session.bounded_save import (
     PENDING_CLEANUP_SCHEMA,
@@ -355,6 +356,12 @@ def _entries() -> list[dict[str, Any]]:
             MANIFEST_SCHEMA_NAME,
             MANIFEST_SCHEMA_VERSION,
             "comsol_mcp.discovery_manifest",
+        ),
+        _entry(
+            RELEASE_METADATA_SCHEMA,
+            RELEASE_METADATA_VERSION,
+            "comsol_mcp.release_source",
+            artifact_kind="configuration",
         ),
         _entry(
             CLEANUP_OUTCOME_SCHEMA,

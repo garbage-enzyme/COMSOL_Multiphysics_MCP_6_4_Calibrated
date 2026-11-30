@@ -45,8 +45,8 @@
     }
   },
   "schema_registry": {
-    "entry_count": 145,
-    "registry_sha256": "1d905c950d25b2dee3e5c96bb0354c4b5436f11e2bd66c6729d6405166b6fd51"
+    "entry_count": 146,
+    "registry_sha256": "9f8e5834d13f14412d577bb261e5c614c6024a0ba127639993cf599bc8a8224f"
   },
   "identities": {
     "catalog_sha256": "1ecfceb0b4ab2cf26c6031d1bfeec3413173f11030eab48a0e2f833793f975ae",

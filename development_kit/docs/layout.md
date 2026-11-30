@@ -354,6 +354,7 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `development_kit/tests/test_engineering_fixture_builder.py` — The tests cover the engineering fixture builder without COMSOL. They check single-core enforcement, absolute ASCII output isolation, staging, publication, and refusal to overwrite a model. They also check save-failure propagation without residue and release-failure accounting. Scope checks prevent claims of physical validity.
 - `development_kit/tests/test_release_facts.py` — The tests cover the generated release-facts view against live implementation data.
 - `development_kit/tests/test_release_receipts.py` — The tests cover deterministic SBOM and release inventory receipts.
+- `development_kit/tests/test_release_source.py` — The tests cover the release metadata reader without a network: asset names, the reason code of every failed read, the offline copy and its age limit, the local file check, and a download that is published only when it matches the release.
 - `development_kit/tests/test_research_adapters.py` — The tests cover exact trusted-template manifests, closed x/y mutation scope, and live-tree drift rejection.
 - `development_kit/tests/test_adjoint_adapter.py` — The tests cover native adapter readback, unit canonicalization, and rollback on mutation failure.
 - `development_kit/tests/test_adapter_protocol.py` — The tests cover the project-owned COMSOL adapter protocol without COMSOL. They check explicit conversion, failure-atomic rollback, error translation, and step-6 typed Java access and feature lifecycle. They also check MPh 1.3.1/1.4 behavior parity.
@@ -522,6 +523,7 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `comsol_mcp/native_runtime.py` — The module classifies native-backed imports and preloads every main-process runtime before event-loop dispatch. The preload bounds vendored OpenBLAS thread pools to one thread unless the caller exports `OPENBLAS_NUM_THREADS` first; P00 measured each unbounded pool at 32 MB private commit per thread at idle.
 - `comsol_mcp/server.py` — The module creates the profiled MCP server and console entry point.
 - `comsol_mcp/settings.py` — The module loads grouped project settings and reports bounded fallback errors.
+- `comsol_mcp/release_source.py` — The module reads the release metadata of the standalone launcher from the GitHub release API, keeps a copy for offline use, checks a local file against the digest the release reports, and downloads an asset only when a caller asks for it. A failed read raises a reason code and changes no selection.
 - `comsol_mcp/settings_gui_handshake.py` — The module implements the bounded path-free Settings GUI startup handshake.
 - `comsol_mcp/settings_gui_launcher.py` — The module launches and tracks one detached Windows Settings GUI without importing Tk.
 - `comsol_mcp/standalone/__init__.py` — The module exports the standalone launcher build and solver-free inspection surface.
