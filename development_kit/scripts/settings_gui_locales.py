@@ -158,16 +158,88 @@ ZH_CN = {
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.": "shim 二进制的预期 SHA-256。transport 为 'shim' 时必需。",
     "Version the verified shim binary reports. Set by the switch confirmation.": "已验证的 shim 独立程序报告的版本。由切换确认写入。",
     "Target triple the verified shim binary reports. Set by the switch confirmation.": "已验证的 shim 独立程序报告的目标平台三元组。由切换确认写入。",
-    (
-        "Python interpreter that runs the server. The standalone launcher starts it. "
-        "Leave it empty only when the client launch command names the interpreter."
-    ): "运行服务器的 Python 解释器。独立启动器通过它启动服务器。仅当客户端启动命令已写明解释器时才可留空。",
+    "Python interpreter that runs the server. The standalone launcher starts the server with it.": "运行服务器的 Python 解释器。独立启动器通过它启动服务器。",
     "Where the trusted SHA-256 came from: a project release or a manual import.": "受信任的 SHA-256 的来源：项目发布版本或手动导入。",
     "Repository that published the release.": "发布该版本的仓库。",
     "Release tag that published the asset.": "发布该文件的版本标签。",
     "Name of the release asset the SHA-256 belongs to.": "该 SHA-256 对应的发布文件名。",
     "Digest the source published. It equals the expected SHA-256.": "来源公布的摘要。它等于预期的 SHA-256。",
     "When the source was last verified.": "上次核实来源的时间。",
+    "Python interpreter": "Python 解释器",
+    "Use the interpreter of this window": "使用本窗口所在的解释器",
+    "Get from GitHub release": "从 GitHub 发布版本获取",
+    "Download": "下载",
+    "SHA-256 source: GitHub release {tag} ({asset}), verified {time}.": (
+        "SHA-256 来源：GitHub 发布版本 {tag}（{asset}），核实时间 {time}。"
+    ),
+    "SHA-256 source: entered by hand ({time}).": "SHA-256 来源：手动输入（{time}）。",
+    "SHA-256 source: not recorded.": "SHA-256 来源：未记录。",
+    "Verified against GitHub release {tag}: this file is {asset}.": (
+        "已对照 GitHub 发布版本 {tag} 核实：此文件即 {asset}。"
+    ),
+    " (from the offline copy)": "（来自离线副本）",
+    "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}.": (
+        "{file} 不是 {tag} 发布的 {asset}。其 SHA-256 为 {sha256}。"
+    ),
+    "No launcher file at {path}. The release {tag} provides {asset}.": (
+        "{path} 处没有启动器文件。发布版本 {tag} 提供 {asset}。"
+    ),
+    "(empty)": "（空）",
+    "Nothing can be verified: {detail}": "无法核实任何内容：{detail}",
+    "The GitHub release could not be read: {detail}": "无法读取 GitHub 发布版本：{detail}",
+    "Looking up the GitHub release...": "正在查询 GitHub 发布版本…",
+    "Downloading {asset} from GitHub release {tag}...": "正在从 GitHub 发布版本 {tag} 下载 {asset}…",
+    "Generate now": "立即生成",
+    "Discovery manifest: not needed for transport python.": "发现清单：transport 为 python 时不需要。",
+    "Discovery manifest: ready.": "发现清单：已就绪。",
+    "Discovery manifest: out of date. It is generated again at the next start.": (
+        "发现清单：已过期。下次启动时重新生成。"
+    ),
+    "Discovery manifest: none yet. It is generated at the next start.": "发现清单：尚无。下次启动时生成。",
+    "Discovery manifest: no interpreter is set, so it cannot be generated.": "发现清单：未设置解释器，无法生成。",
+    "Discovery manifest: the last generation failed: {detail}": "发现清单：上次生成失败：{detail}",
+    "Discovery manifest: the state is unknown: {detail}": "发现清单：状态未知：{detail}",
+    "Generating the discovery manifest...": "正在生成发现清单…",
+    "The discovery manifest was not generated: {detail}": "发现清单未生成：{detail}",
+    "Client configurations": "客户端配置",
+    (
+        "Each agent client names the server in its own configuration file. With the "
+        "standalone launcher as the entry point, a transport switch in this window "
+        "changes no client file."
+    ): "每个 agent 客户端在自己的配置文件中指定服务器。以独立启动器作为入口后，在本窗口切换传输方式不需要改动任何客户端文件。",
+    "Update client configurations…": "更新客户端配置…",
+    "Update client configurations": "更新客户端配置",
+    (
+        "Select and verify the standalone program first. The client configurations "
+        "start it."
+    ): "请先选择并校验独立程序。客户端配置启动的就是它。",
+    "No configuration file": "没有配置文件",
+    "The file cannot be read": "无法读取该文件",
+    "Not configured for COMSOL MCP": "未配置 COMSOL MCP",
+    "Already up to date": "已是最新",
+    "Needs the update": "需要更新",
+    "The entry has a shape this window does not edit": "该条目的结构本窗口不编辑",
+    (
+        "Each agent client names the server in its own configuration file. The change "
+        "below brings the COMSOL MCP entry to the one entry point. Each edit keeps a "
+        "backup copy beside the file."
+    ): "每个 agent 客户端在自己的配置文件中指定服务器。下面的改动把 COMSOL MCP 条目统一到唯一入口。每次编辑都会在文件旁保留一份备份。",
+    "Scan again": "重新扫描",
+    "Apply with backup": "应用（先备份）",
+    "Restore last backup": "恢复上次的备份",
+    "Close": "关闭",
+    "The client configurations cannot be read: {detail}": "无法读取客户端配置：{detail}",
+    "{count} configuration file(s) need the update.": "{count} 个配置文件需要更新。",
+    "Nothing needs an update.": "没有需要更新的内容。",
+    (
+        "Update {count} configuration file(s): {clients}? A backup copy is written "
+        "beside each file before the edit."
+    ): "更新 {count} 个配置文件（{clients}）？编辑前会在每个文件旁写入一份备份。",
+    "Nothing was changed.": "未做任何改动。",
+    "Updated: {clients}. Each file has a backup copy beside it.": "已更新：{clients}。每个文件旁都有一份备份。",
+    "No backup to restore.": "没有可恢复的备份。",
+    "Restored the backup of: {clients}.": "已恢复备份：{clients}。",
+    "Nothing was restored.": "未恢复任何内容。",
     "Enter a valid absolute path or clear this setting.": "请输入有效的绝对路径，或清空此项。",
     "Enter an ASCII-only full path, or leave this setting empty.": "请输入仅含 ASCII 字符的完整路径，或将此项留空。",
     "Enter a valid absolute path.": "请输入有效的绝对路径。",
@@ -376,16 +448,88 @@ ZH_TW = {
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.": "shim 二進位的預期 SHA-256。transport 為 'shim' 時必需。",
     "Version the verified shim binary reports. Set by the switch confirmation.": "已驗證的 shim 獨立程式回報的版本。由切換確認寫入。",
     "Target triple the verified shim binary reports. Set by the switch confirmation.": "已驗證的 shim 獨立程式回報的目標平台三元組。由切換確認寫入。",
-    (
-        "Python interpreter that runs the server. The standalone launcher starts it. "
-        "Leave it empty only when the client launch command names the interpreter."
-    ): "執行伺服器的 Python 直譯器。獨立啟動器透過它啟動伺服器。僅當用戶端啟動命令已寫明直譯器時才可留空。",
+    "Python interpreter that runs the server. The standalone launcher starts the server with it.": "執行伺服器的 Python 直譯器。獨立啟動器透過它啟動伺服器。",
     "Where the trusted SHA-256 came from: a project release or a manual import.": "受信任的 SHA-256 的來源：專案發布版本或手動匯入。",
     "Repository that published the release.": "發布該版本的儲存庫。",
     "Release tag that published the asset.": "發布該檔案的版本標籤。",
     "Name of the release asset the SHA-256 belongs to.": "該 SHA-256 對應的發布檔名。",
     "Digest the source published. It equals the expected SHA-256.": "來源公布的摘要。它等於預期的 SHA-256。",
     "When the source was last verified.": "上次核實來源的時間。",
+    "Python interpreter": "Python 直譯器",
+    "Use the interpreter of this window": "使用本視窗所在的直譯器",
+    "Get from GitHub release": "從 GitHub 發布版本取得",
+    "Download": "下載",
+    "SHA-256 source: GitHub release {tag} ({asset}), verified {time}.": (
+        "SHA-256 來源：GitHub 發布版本 {tag}（{asset}），核實時間 {time}。"
+    ),
+    "SHA-256 source: entered by hand ({time}).": "SHA-256 來源：手動輸入（{time}）。",
+    "SHA-256 source: not recorded.": "SHA-256 來源：未記錄。",
+    "Verified against GitHub release {tag}: this file is {asset}.": (
+        "已對照 GitHub 發布版本 {tag} 核實：此檔案即 {asset}。"
+    ),
+    " (from the offline copy)": "（來自離線副本）",
+    "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}.": (
+        "{file} 不是 {tag} 發布的 {asset}。其 SHA-256 為 {sha256}。"
+    ),
+    "No launcher file at {path}. The release {tag} provides {asset}.": (
+        "{path} 處沒有啟動器檔案。發布版本 {tag} 提供 {asset}。"
+    ),
+    "(empty)": "（空）",
+    "Nothing can be verified: {detail}": "無法核實任何內容：{detail}",
+    "The GitHub release could not be read: {detail}": "無法讀取 GitHub 發布版本：{detail}",
+    "Looking up the GitHub release...": "正在查詢 GitHub 發布版本…",
+    "Downloading {asset} from GitHub release {tag}...": "正在從 GitHub 發布版本 {tag} 下載 {asset}…",
+    "Generate now": "立即產生",
+    "Discovery manifest: not needed for transport python.": "發現清單：transport 為 python 時不需要。",
+    "Discovery manifest: ready.": "發現清單：已就緒。",
+    "Discovery manifest: out of date. It is generated again at the next start.": (
+        "發現清單：已過期。下次啟動時重新產生。"
+    ),
+    "Discovery manifest: none yet. It is generated at the next start.": "發現清單：尚無。下次啟動時產生。",
+    "Discovery manifest: no interpreter is set, so it cannot be generated.": "發現清單：未設定直譯器，無法產生。",
+    "Discovery manifest: the last generation failed: {detail}": "發現清單：上次產生失敗：{detail}",
+    "Discovery manifest: the state is unknown: {detail}": "發現清單：狀態未知：{detail}",
+    "Generating the discovery manifest...": "正在產生發現清單…",
+    "The discovery manifest was not generated: {detail}": "發現清單未產生：{detail}",
+    "Client configurations": "用戶端設定",
+    (
+        "Each agent client names the server in its own configuration file. With the "
+        "standalone launcher as the entry point, a transport switch in this window "
+        "changes no client file."
+    ): "每個 agent 用戶端在自己的設定檔中指定伺服器。以獨立啟動器作為入口後，在本視窗切換傳輸方式不需要改動任何用戶端檔案。",
+    "Update client configurations…": "更新用戶端設定…",
+    "Update client configurations": "更新用戶端設定",
+    (
+        "Select and verify the standalone program first. The client configurations "
+        "start it."
+    ): "請先選擇並校驗獨立程式。用戶端設定啟動的就是它。",
+    "No configuration file": "沒有設定檔",
+    "The file cannot be read": "無法讀取該檔案",
+    "Not configured for COMSOL MCP": "未設定 COMSOL MCP",
+    "Already up to date": "已是最新",
+    "Needs the update": "需要更新",
+    "The entry has a shape this window does not edit": "該條目的結構本視窗不編輯",
+    (
+        "Each agent client names the server in its own configuration file. The change "
+        "below brings the COMSOL MCP entry to the one entry point. Each edit keeps a "
+        "backup copy beside the file."
+    ): "每個 agent 用戶端在自己的設定檔中指定伺服器。下面的改動把 COMSOL MCP 條目統一到唯一入口。每次編輯都會在檔案旁保留一份備份。",
+    "Scan again": "重新掃描",
+    "Apply with backup": "套用（先備份）",
+    "Restore last backup": "還原上次的備份",
+    "Close": "關閉",
+    "The client configurations cannot be read: {detail}": "無法讀取用戶端設定：{detail}",
+    "{count} configuration file(s) need the update.": "{count} 個設定檔需要更新。",
+    "Nothing needs an update.": "沒有需要更新的內容。",
+    (
+        "Update {count} configuration file(s): {clients}? A backup copy is written "
+        "beside each file before the edit."
+    ): "更新 {count} 個設定檔（{clients}）？編輯前會在每個檔案旁寫入一份備份。",
+    "Nothing was changed.": "未做任何改動。",
+    "Updated: {clients}. Each file has a backup copy beside it.": "已更新：{clients}。每個檔案旁都有一份備份。",
+    "No backup to restore.": "沒有可還原的備份。",
+    "Restored the backup of: {clients}.": "已還原備份：{clients}。",
+    "Nothing was restored.": "未還原任何內容。",
     "Enter a valid absolute path or clear this setting.": "請輸入有效的絕對路徑，或清除此項。",
     "Enter an ASCII-only full path, or leave this setting empty.": "請輸入僅含 ASCII 字元的完整路徑，或將此項留空。",
     "Enter a valid absolute path.": "請輸入有效的絕對路徑。",

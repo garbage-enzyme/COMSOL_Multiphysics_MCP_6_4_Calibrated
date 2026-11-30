@@ -285,6 +285,24 @@ def release_identity(
     )
 
 
+def identity_provenance(identity: ReleaseIdentity) -> dict[str, str | None] | None:
+    """Return the ``shim_binary.source`` record of a released launcher.
+
+    The record names the release and the digest the release reports. The
+    caller verifies the file against that digest before it records anything.
+    """
+    if identity.released_sha256 is None or identity.asset_name is None or identity.tag is None:
+        return None
+    return {
+        "kind": "github_release",
+        "repository": release_source.PROJECT_REPOSITORY,
+        "tag": identity.tag,
+        "asset": identity.asset_name,
+        "digest": identity.released_sha256,
+        "verified_at": release_source.utc_now_text(),
+    }
+
+
 def download_launcher(identity: ReleaseIdentity, runtime_dir: Path | str, **options: Any) -> Path:
     """Download the released launcher into the runtime directory and return it.
 

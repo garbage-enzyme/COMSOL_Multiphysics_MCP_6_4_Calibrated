@@ -452,7 +452,7 @@ msgstr ""
 msgid "Target triple the verified shim binary reports. Set by the switch confirmation."
 msgstr ""
 
-msgid "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
+msgid "Python interpreter that runs the server. The standalone launcher starts the server with it."
 msgstr ""
 
 msgid "Where the trusted SHA-256 came from: a project release or a manual import."
@@ -609,6 +609,159 @@ msgid "Semantic search is not ready"
 msgstr ""
 
 msgid "Enable manual search and choose valid lexical, semantic-index, and model assets first."
+msgstr ""
+
+msgid "Python interpreter"
+msgstr ""
+
+msgid "Use the interpreter of this window"
+msgstr ""
+
+msgid "Get from GitHub release"
+msgstr ""
+
+msgid "Download"
+msgstr ""
+
+msgid "SHA-256 source: GitHub release {tag} ({asset}), verified {time}."
+msgstr ""
+
+msgid "SHA-256 source: entered by hand ({time})."
+msgstr ""
+
+msgid "SHA-256 source: not recorded."
+msgstr ""
+
+msgid "Verified against GitHub release {tag}: this file is {asset}."
+msgstr ""
+
+msgid " (from the offline copy)"
+msgstr ""
+
+msgid "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}."
+msgstr ""
+
+msgid "No launcher file at {path}. The release {tag} provides {asset}."
+msgstr ""
+
+msgid "(empty)"
+msgstr ""
+
+msgid "Nothing can be verified: {detail}"
+msgstr ""
+
+msgid "The GitHub release could not be read: {detail}"
+msgstr ""
+
+msgid "Looking up the GitHub release..."
+msgstr ""
+
+msgid "Downloading {asset} from GitHub release {tag}..."
+msgstr ""
+
+msgid "Generate now"
+msgstr ""
+
+msgid "Discovery manifest: not needed for transport python."
+msgstr ""
+
+msgid "Discovery manifest: ready."
+msgstr ""
+
+msgid "Discovery manifest: out of date. It is generated again at the next start."
+msgstr ""
+
+msgid "Discovery manifest: none yet. It is generated at the next start."
+msgstr ""
+
+msgid "Discovery manifest: no interpreter is set, so it cannot be generated."
+msgstr ""
+
+msgid "Discovery manifest: the last generation failed: {detail}"
+msgstr ""
+
+msgid "Discovery manifest: the state is unknown: {detail}"
+msgstr ""
+
+msgid "Generating the discovery manifest..."
+msgstr ""
+
+msgid "The discovery manifest was not generated: {detail}"
+msgstr ""
+
+msgid "Client configurations"
+msgstr ""
+
+msgid "Each agent client names the server in its own configuration file. With the standalone launcher as the entry point, a transport switch in this window changes no client file."
+msgstr ""
+
+msgid "Update client configurations…"
+msgstr ""
+
+msgid "Update client configurations"
+msgstr ""
+
+msgid "Select and verify the standalone program first. The client configurations start it."
+msgstr ""
+
+msgid "No configuration file"
+msgstr ""
+
+msgid "The file cannot be read"
+msgstr ""
+
+msgid "Not configured for COMSOL MCP"
+msgstr ""
+
+msgid "Already up to date"
+msgstr ""
+
+msgid "Needs the update"
+msgstr ""
+
+msgid "The entry has a shape this window does not edit"
+msgstr ""
+
+msgid "Each agent client names the server in its own configuration file. The change below brings the COMSOL MCP entry to the one entry point. Each edit keeps a backup copy beside the file."
+msgstr ""
+
+msgid "Scan again"
+msgstr ""
+
+msgid "Apply with backup"
+msgstr ""
+
+msgid "Restore last backup"
+msgstr ""
+
+msgid "Close"
+msgstr ""
+
+msgid "The client configurations cannot be read: {detail}"
+msgstr ""
+
+msgid "{count} configuration file(s) need the update."
+msgstr ""
+
+msgid "Nothing needs an update."
+msgstr ""
+
+msgid "Update {count} configuration file(s): {clients}? A backup copy is written beside each file before the edit."
+msgstr ""
+
+msgid "Nothing was changed."
+msgstr ""
+
+msgid "Updated: {clients}. Each file has a backup copy beside it."
+msgstr ""
+
+msgid "No backup to restore."
+msgstr ""
+
+msgid "Restored the backup of: {clients}."
+msgstr ""
+
+msgid "Nothing was restored."
 msgstr ""
 
 msgid "Application launcher"

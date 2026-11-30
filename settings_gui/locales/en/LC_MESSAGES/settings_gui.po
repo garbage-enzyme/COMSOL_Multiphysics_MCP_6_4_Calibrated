@@ -452,8 +452,8 @@ msgstr "Version the verified shim binary reports. Set by the switch confirmation
 msgid "Target triple the verified shim binary reports. Set by the switch confirmation."
 msgstr "Target triple the verified shim binary reports. Set by the switch confirmation."
 
-msgid "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
-msgstr "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
+msgid "Python interpreter that runs the server. The standalone launcher starts the server with it."
+msgstr "Python interpreter that runs the server. The standalone launcher starts the server with it."
 
 msgid "Where the trusted SHA-256 came from: a project release or a manual import."
 msgstr "Where the trusted SHA-256 came from: a project release or a manual import."
@@ -610,6 +610,159 @@ msgstr "Semantic search is not ready"
 
 msgid "Enable manual search and choose valid lexical, semantic-index, and model assets first."
 msgstr "Enable manual search and choose valid lexical, semantic-index, and model assets first."
+
+msgid "Python interpreter"
+msgstr "Python interpreter"
+
+msgid "Use the interpreter of this window"
+msgstr "Use the interpreter of this window"
+
+msgid "Get from GitHub release"
+msgstr "Get from GitHub release"
+
+msgid "Download"
+msgstr "Download"
+
+msgid "SHA-256 source: GitHub release {tag} ({asset}), verified {time}."
+msgstr "SHA-256 source: GitHub release {tag} ({asset}), verified {time}."
+
+msgid "SHA-256 source: entered by hand ({time})."
+msgstr "SHA-256 source: entered by hand ({time})."
+
+msgid "SHA-256 source: not recorded."
+msgstr "SHA-256 source: not recorded."
+
+msgid "Verified against GitHub release {tag}: this file is {asset}."
+msgstr "Verified against GitHub release {tag}: this file is {asset}."
+
+msgid " (from the offline copy)"
+msgstr " (from the offline copy)"
+
+msgid "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}."
+msgstr "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}."
+
+msgid "No launcher file at {path}. The release {tag} provides {asset}."
+msgstr "No launcher file at {path}. The release {tag} provides {asset}."
+
+msgid "(empty)"
+msgstr "(empty)"
+
+msgid "Nothing can be verified: {detail}"
+msgstr "Nothing can be verified: {detail}"
+
+msgid "The GitHub release could not be read: {detail}"
+msgstr "The GitHub release could not be read: {detail}"
+
+msgid "Looking up the GitHub release..."
+msgstr "Looking up the GitHub release..."
+
+msgid "Downloading {asset} from GitHub release {tag}..."
+msgstr "Downloading {asset} from GitHub release {tag}..."
+
+msgid "Generate now"
+msgstr "Generate now"
+
+msgid "Discovery manifest: not needed for transport python."
+msgstr "Discovery manifest: not needed for transport python."
+
+msgid "Discovery manifest: ready."
+msgstr "Discovery manifest: ready."
+
+msgid "Discovery manifest: out of date. It is generated again at the next start."
+msgstr "Discovery manifest: out of date. It is generated again at the next start."
+
+msgid "Discovery manifest: none yet. It is generated at the next start."
+msgstr "Discovery manifest: none yet. It is generated at the next start."
+
+msgid "Discovery manifest: no interpreter is set, so it cannot be generated."
+msgstr "Discovery manifest: no interpreter is set, so it cannot be generated."
+
+msgid "Discovery manifest: the last generation failed: {detail}"
+msgstr "Discovery manifest: the last generation failed: {detail}"
+
+msgid "Discovery manifest: the state is unknown: {detail}"
+msgstr "Discovery manifest: the state is unknown: {detail}"
+
+msgid "Generating the discovery manifest..."
+msgstr "Generating the discovery manifest..."
+
+msgid "The discovery manifest was not generated: {detail}"
+msgstr "The discovery manifest was not generated: {detail}"
+
+msgid "Client configurations"
+msgstr "Client configurations"
+
+msgid "Each agent client names the server in its own configuration file. With the standalone launcher as the entry point, a transport switch in this window changes no client file."
+msgstr "Each agent client names the server in its own configuration file. With the standalone launcher as the entry point, a transport switch in this window changes no client file."
+
+msgid "Update client configurations…"
+msgstr "Update client configurations…"
+
+msgid "Update client configurations"
+msgstr "Update client configurations"
+
+msgid "Select and verify the standalone program first. The client configurations start it."
+msgstr "Select and verify the standalone program first. The client configurations start it."
+
+msgid "No configuration file"
+msgstr "No configuration file"
+
+msgid "The file cannot be read"
+msgstr "The file cannot be read"
+
+msgid "Not configured for COMSOL MCP"
+msgstr "Not configured for COMSOL MCP"
+
+msgid "Already up to date"
+msgstr "Already up to date"
+
+msgid "Needs the update"
+msgstr "Needs the update"
+
+msgid "The entry has a shape this window does not edit"
+msgstr "The entry has a shape this window does not edit"
+
+msgid "Each agent client names the server in its own configuration file. The change below brings the COMSOL MCP entry to the one entry point. Each edit keeps a backup copy beside the file."
+msgstr "Each agent client names the server in its own configuration file. The change below brings the COMSOL MCP entry to the one entry point. Each edit keeps a backup copy beside the file."
+
+msgid "Scan again"
+msgstr "Scan again"
+
+msgid "Apply with backup"
+msgstr "Apply with backup"
+
+msgid "Restore last backup"
+msgstr "Restore last backup"
+
+msgid "Close"
+msgstr "Close"
+
+msgid "The client configurations cannot be read: {detail}"
+msgstr "The client configurations cannot be read: {detail}"
+
+msgid "{count} configuration file(s) need the update."
+msgstr "{count} configuration file(s) need the update."
+
+msgid "Nothing needs an update."
+msgstr "Nothing needs an update."
+
+msgid "Update {count} configuration file(s): {clients}? A backup copy is written beside each file before the edit."
+msgstr "Update {count} configuration file(s): {clients}? A backup copy is written beside each file before the edit."
+
+msgid "Nothing was changed."
+msgstr "Nothing was changed."
+
+msgid "Updated: {clients}. Each file has a backup copy beside it."
+msgstr "Updated: {clients}. Each file has a backup copy beside it."
+
+msgid "No backup to restore."
+msgstr "No backup to restore."
+
+msgid "Restored the backup of: {clients}."
+msgstr "Restored the backup of: {clients}."
+
+msgid "Nothing was restored."
+msgstr "Nothing was restored."
 
 msgid "Application launcher"
 msgstr "Application launcher"

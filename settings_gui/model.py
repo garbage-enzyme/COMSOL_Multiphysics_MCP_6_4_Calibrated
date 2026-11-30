@@ -358,8 +358,8 @@ FIELDS = (
         "file",
         True,
         help_id=(
-            "Python interpreter that runs the server. The standalone launcher starts it. "
-            "Leave it empty only when the client launch command names the interpreter."
+            "Python interpreter that runs the server. The standalone launcher starts the server "
+            "with it."
         ),
     ),
     FieldDescriptor(

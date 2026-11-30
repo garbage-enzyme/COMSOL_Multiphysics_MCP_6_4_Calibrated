@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import sys
+import threading
 import tkinter as tk
 import webbrowser
 from functools import partial
 from pathlib import Path
 from tkinter import ttk
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from comsol_mcp import __version__
 from comsol_mcp.settings import (
@@ -339,6 +340,10 @@ class SettingsApplication:
         self.shortcut_buttons: dict[str, ttk.Button] = {}
         self.fixed_link_buttons: list[ttk.Button] = []
         self.index_dialog: ManualIndexProgressDialog | None = None
+        self.client_dialog: Any | None = None
+        # Raised whenever the widgets are built again, so a result that
+        # arrives from an earlier build is dropped.
+        self._build_generation = 0
         self.banner: ttk.Label | None = None
         self.save_button: ttk.Button | None = None
         self.apply_button: ttk.Button | None = None
@@ -393,6 +398,7 @@ class SettingsApplication:
             self.root_lists.clear()
             self.shortcut_buttons.clear()
             self.fixed_link_buttons.clear()
+            self._build_generation += 1
             apply_locale_font(self.root, self.controller.model.language)
             self._build()
         finally:
@@ -513,7 +519,10 @@ class SettingsApplication:
             on_close=lambda: setattr(self, "index_dialog", None),
         )
 
-    def _add_field(self, parent: ttk.Frame, field: FieldDescriptor) -> None:
+    def _add_field(
+        self, parent: ttk.Frame, field: FieldDescriptor, *, show_title: bool = True
+    ) -> None:
+        """Render one field. ``show_title`` is off inside a frame that is named already."""
         from .model import FIELD_TITLES
 
         _ = self.controller.text
@@ -526,12 +535,13 @@ class SettingsApplication:
         # appears in grey at the start of the help text (tooltip).
         title = FIELD_TITLES.get(field.key)
         label_text = _(title) if title else field.key
-        ttk.Label(frame, text=label_text, wraplength=330, justify="left").grid(
-            row=0,
-            column=0,
-            sticky="nw",
-            padx=(0, 16),
-        )
+        if show_title:
+            ttk.Label(frame, text=label_text, wraplength=330, justify="left").grid(
+                row=0,
+                column=0,
+                sticky="nw",
+                padx=(0, 16),
+            )
         value = get_value(self.controller.model.document, field.key)
         if field.kind == "readonly":
             variable = tk.StringVar(value="" if value is None else str(value))
@@ -716,11 +726,47 @@ class SettingsApplication:
         if current != value:
             self.controller.update(key, value)
 
+    def _background(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any], None],
+        *,
+        on_error: Callable[[Exception], None],
+    ) -> None:
+        """Run ``work`` off the Tk thread and deliver its result on the Tk thread."""
+        outcome: dict[str, Any] = {}
+        done = threading.Event()
+
+        def run() -> None:
+            try:
+                outcome["value"] = work()
+            except Exception as error:  # noqa: BLE001 - reported on the Tk thread
+                outcome["error"] = error
+            finally:
+                done.set()
+
+        threading.Thread(target=run, daemon=True).start()
+        generation = self._build_generation
+
+        def poll() -> None:
+            if generation != self._build_generation:
+                return  # The window was rebuilt; the widgets are gone.
+            if not done.is_set():
+                self.root.after(80, poll)
+                return
+            if "error" in outcome:
+                on_error(outcome["error"])
+            else:
+                on_done(outcome["value"])
+
+        self.root.after(80, poll)
+
     def _build_transport(self, parent: ttk.Frame) -> None:
-        """Build the MCP Connection tab: mode selector, identity, active host."""
+        """Build the MCP Connection tab: mode, interpreter, launcher, state, switch, clients."""
         import subprocess as _sp
 
         from . import transport as transport_checking
+        from .model import FIELD_BY_KEY
 
         _ = self.controller.text
         ttk.Label(parent, text=_("MCP Connection"), font="TkHeadingFont").pack(anchor="w")
@@ -751,6 +797,18 @@ class SettingsApplication:
             value="shim",
         ).pack(anchor="w")
 
+        # The interpreter the standalone launcher starts the server with.
+        python_frame = ttk.LabelFrame(parent, text=_("Python interpreter"), padding=8)
+        python_frame.pack(fill="x", pady=(0, 8))
+        python_frame.columnconfigure(0, weight=1)
+        # The frame is named after the field, so the field shows no title.
+        self._add_field(python_frame, FIELD_BY_KEY["python.executable"], show_title=False)
+        ttk.Button(
+            python_frame,
+            text=_("Use the interpreter of this window"),
+            command=self._use_current_interpreter,
+        ).grid(row=python_frame.grid_size()[1], column=0, sticky="w")
+
         shim_frame = ttk.LabelFrame(
             parent, text=_("Standalone program (required for Rust shim mode)"), padding=8
         )
@@ -773,8 +831,48 @@ class SettingsApplication:
         ttk.Entry(hash_row, textvariable=self._shim_sha256_var, width=66).pack(
             side="left", padx=(8, 0), fill="x", expand=True
         )
-        self._shim_check_label = ttk.Label(shim_frame, text="", wraplength=520)
-        self._shim_check_label.pack(anchor="w")
+        button_row = ttk.Frame(shim_frame)
+        button_row.pack(fill="x", pady=(4, 0))
+        ttk.Button(button_row, text=_("Check program"), command=lambda: _check_binary()).pack(
+            side="left"
+        )
+        ttk.Button(
+            button_row, text=_("Get from GitHub release"), command=lambda: _lookup_release()
+        ).pack(side="left", padx=(8, 0))
+        self._download_button = ttk.Button(
+            button_row,
+            text=_("Download"),
+            command=lambda: _download_release(),
+            state="disabled",
+        )
+        self._download_button.pack(side="left", padx=(8, 0))
+        self._shim_check_label = ttk.Label(shim_frame, text="", wraplength=560)
+        self._shim_check_label.pack(anchor="w", pady=(4, 0))
+        self._trust_label = ttk.Label(shim_frame, text="", wraplength=560)
+        self._trust_label.pack(anchor="w", pady=(2, 0))
+        # The release record of the last verified SHA-256. It reaches the
+        # settings only through the switch confirmation below.
+        self._pending_source: dict[str, str | None] | None = None
+        self._identity: transport_checking.ReleaseIdentity | None = None
+
+        def _render_trust(source: Mapping[str, str | None] | None) -> None:
+            recorded = (
+                source or get_value(self.controller.model.document, "shim_binary.source") or {}
+            )
+            kind = recorded.get("kind")
+            if kind == "github_release":
+                text = _("SHA-256 source: GitHub release {tag} ({asset}), verified {time}.").format(
+                    tag=recorded.get("tag"),
+                    asset=recorded.get("asset"),
+                    time=recorded.get("verified_at"),
+                )
+            elif kind == "manual":
+                text = _("SHA-256 source: entered by hand ({time}).").format(
+                    time=recorded.get("verified_at")
+                )
+            else:
+                text = _("SHA-256 source: not recorded.")
+            self._trust_label.config(text=text, foreground="#555555")
 
         def _render_check(result: transport_checking.BinaryCheck) -> None:
             messages = {
@@ -823,9 +921,109 @@ class SettingsApplication:
             )
             _render_check(result)
 
-        ttk.Button(shim_frame, text=_("Check program"), command=_check_binary).pack(
-            anchor="w", pady=(4, 0)
-        )
+        def _identity_text(identity: transport_checking.ReleaseIdentity) -> tuple[str, str]:
+            if identity.state == "verified":
+                text = _("Verified against GitHub release {tag}: this file is {asset}.").format(
+                    tag=identity.tag, asset=identity.asset_name
+                )
+                if identity.from_cache:
+                    text += _(" (from the offline copy)")
+                return text, "#070"
+            if identity.state == "mismatch":
+                return (
+                    _(
+                        "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}."
+                    ).format(
+                        file=Path(self._shim_path_var.get()).name,
+                        asset=identity.asset_name,
+                        tag=identity.tag,
+                        sha256=identity.file_sha256,
+                    ),
+                    "#b00",
+                )
+            if identity.state == "missing":
+                return (
+                    _("No launcher file at {path}. The release {tag} provides {asset}.").format(
+                        path=self._shim_path_var.get().strip() or _("(empty)"),
+                        tag=identity.tag,
+                        asset=identity.asset_name,
+                    ),
+                    "#7a3d00",
+                )
+            return _("Nothing can be verified: {detail}").format(detail=identity.detail), "#b00"
+
+        def _release_error(error: Exception) -> None:
+            self._shim_check_label.config(
+                text=_("The GitHub release could not be read: {detail}").format(detail=error),
+                foreground="#b00",
+            )
+
+        def _show_identity(identity: transport_checking.ReleaseIdentity) -> None:
+            self._identity = identity
+            text, color = _identity_text(identity)
+            self._shim_check_label.config(text=text, foreground=color)
+            offered = identity.state in {"missing", "mismatch"}
+            self._download_button.config(state="normal" if offered else "disabled")
+            if identity.state == "verified" and identity.provenance is not None:
+                self._shim_sha256_var.set(identity.released_sha256 or "")
+                self._pending_source = identity.provenance
+                _render_trust(identity.provenance)
+            else:
+                self._pending_source = None
+                _render_trust(None)
+
+        def _lookup_release() -> None:
+            """Compare the launcher file with the released asset of this version."""
+            runtime_dir = transport_checking.configured_runtime_dir(self.controller.model.document)
+            path_text = self._shim_path_var.get()
+            self._shim_check_label.config(
+                text=_("Looking up the GitHub release..."), foreground="#555555"
+            )
+            self._download_button.config(state="disabled")
+            self._pending_source = None
+            self._background(
+                lambda: transport_checking.release_identity(path_text, runtime_dir=runtime_dir),
+                _show_identity,
+                on_error=_release_error,
+            )
+
+        def _downloaded(path: Path) -> None:
+            identity = self._identity
+            if identity is None:
+                return
+            self._shim_path_var.set(str(path))
+            self._shim_sha256_var.set(identity.released_sha256 or "")
+            result = transport_checking.check_shim_binary(
+                str(path), identity.released_sha256 or "", runner=_sp.run
+            )
+            _render_check(result)
+            if result.ok:
+                self._pending_source = transport_checking.identity_provenance(identity)
+                _render_trust(self._pending_source)
+            else:
+                self._pending_source = None
+                _render_trust(None)
+
+        def _download_release() -> None:
+            """Download the released launcher into the runtime directory."""
+            identity = self._identity
+            runtime_dir = transport_checking.configured_runtime_dir(self.controller.model.document)
+            if identity is None or runtime_dir is None:
+                return
+            self._shim_check_label.config(
+                text=_("Downloading {asset} from GitHub release {tag}...").format(
+                    asset=identity.asset_name, tag=identity.tag
+                ),
+                foreground="#555555",
+            )
+            self._download_button.config(state="disabled")
+            self._background(
+                lambda: transport_checking.download_launcher(identity, runtime_dir),
+                _downloaded,
+                on_error=_release_error,
+            )
+
+        _render_trust(None)
 
         status_frame = ttk.LabelFrame(parent, text=_("Current state"), padding=8)
         status_frame.pack(fill="x", pady=(0, 8))
@@ -833,6 +1031,75 @@ class SettingsApplication:
         self._transport_mode_label.pack(anchor="w")
         self._transport_active_label = ttk.Label(status_frame, text="")
         self._transport_active_label.pack(anchor="w")
+        manifest_row = ttk.Frame(status_frame)
+        manifest_row.pack(fill="x")
+        self._manifest_label = ttk.Label(manifest_row, text="", wraplength=480, justify="left")
+        self._manifest_label.pack(side="left", fill="x", expand=True)
+        self._manifest_button = ttk.Button(
+            manifest_row,
+            text=_("Generate now"),
+            command=lambda: _generate_manifest(),
+            state="disabled",
+        )
+        self._manifest_button.pack(side="left", padx=(8, 0))
+
+        def _render_manifest(state: transport_checking.ManifestState) -> None:
+            texts = {
+                "not_needed": _("Discovery manifest: not needed for transport python."),
+                "ready": _("Discovery manifest: ready."),
+                "stale": _(
+                    "Discovery manifest: out of date. It is generated again at the next start."
+                ),
+                "missing": _("Discovery manifest: none yet. It is generated at the next start."),
+                "cannot_generate": _(
+                    "Discovery manifest: no interpreter is set, so it cannot be generated."
+                ),
+                "failed": _("Discovery manifest: the last generation failed: {detail}"),
+            }
+            if state.state == "failed":
+                text = texts["failed"].format(detail="; ".join(state.problems)[:300])
+            else:
+                text = texts.get(state.state, texts["stale"])
+            colors = {
+                "ready": "#070",
+                "not_needed": "#555555",
+                "failed": "#b00",
+                "cannot_generate": "#7a3d00",
+            }
+            self._manifest_label.config(text=text, foreground=colors.get(state.state, "#7a3d00"))
+            self._manifest_button.config(
+                state="normal" if state.state in {"stale", "missing", "failed"} else "disabled"
+            )
+
+        def _refresh_manifest_state() -> None:
+            document = self.controller.model.document
+            self._background(
+                lambda: transport_checking.manifest_state(document),
+                _render_manifest,
+                on_error=lambda error: self._manifest_label.config(
+                    text=_("Discovery manifest: the state is unknown: {detail}").format(
+                        detail=error
+                    ),
+                    foreground="#b00",
+                ),
+            )
+
+        def _generate_manifest() -> None:
+            document = self.controller.model.document
+            self._manifest_label.config(
+                text=_("Generating the discovery manifest..."), foreground="#555555"
+            )
+            self._manifest_button.config(state="disabled")
+            self._background(
+                lambda: transport_checking.refresh_manifest(document),
+                _render_manifest,
+                on_error=lambda error: self._manifest_label.config(
+                    text=_("The discovery manifest was not generated: {detail}").format(
+                        detail=error
+                    ),
+                    foreground="#b00",
+                ),
+            )
 
         def _refresh_status() -> None:
             document = self.controller.model.document
@@ -863,6 +1130,7 @@ class SettingsApplication:
             self._transport_active_label.config(text=active, foreground=color)
 
         _refresh_status()
+        _refresh_manifest_state()
 
         switch_frame = ttk.LabelFrame(parent, text=_("Switch transport"), padding=8)
         switch_frame.pack(fill="x", pady=(0, 8))
@@ -929,7 +1197,11 @@ class SettingsApplication:
                 return
             try:
                 planned = transport_checking.plan_switch(
-                    document, self._transport_var.get(), binary
+                    document,
+                    self._transport_var.get(),
+                    binary,
+                    interpreter=sys.executable,
+                    source=self._pending_source,
                 )
             except transport_checking.SwitchRefused as exc:
                 self._switch_status.config(
@@ -952,6 +1224,7 @@ class SettingsApplication:
                 return
             self.controller.model.adopt_saved(planned)
             self.controller.restart_pending = True
+            self._pending_source = None
             self._switch_status.config(
                 text=_(
                     "Saved: configured mode is now {mode}. It becomes active only after "
@@ -959,10 +1232,58 @@ class SettingsApplication:
                 ).format(mode=self._transport_var.get()),
                 foreground="#070",
             )
+            _render_trust(None)
             _refresh_status()
+            _refresh_manifest_state()
 
         ttk.Button(switch_frame, text=_("Confirm transport switch"), command=_confirm_switch).pack(
             anchor="w", pady=(4, 0)
+        )
+
+        clients_frame = ttk.LabelFrame(parent, text=_("Client configurations"), padding=8)
+        clients_frame.pack(fill="x", pady=(0, 8))
+        ttk.Label(
+            clients_frame,
+            text=_(
+                "Each agent client names the server in its own configuration file. "
+                "With the standalone launcher as the entry point, a transport switch "
+                "in this window changes no client file."
+            ),
+            wraplength=560,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+        ttk.Button(
+            clients_frame,
+            text=_("Update client configurations…"),
+            command=self._open_client_dialog,
+        ).pack(anchor="w")
+
+    def _use_current_interpreter(self) -> None:
+        """Record the interpreter this window runs on as the server interpreter."""
+        self.variables["python.executable"].set(sys.executable)
+
+    def _open_client_dialog(self) -> None:
+        """Open the dialog that brings client configurations to the one entry point."""
+        if self.client_dialog is not None:
+            return
+        shim_path = get_value(self.controller.model.document, "shim_binary.path")
+        if not shim_path:
+            self.controller.dialogs.info(
+                title=self.controller.text("Update client configurations"),
+                message=self.controller.text(
+                    "Select and verify the standalone program first. The client "
+                    "configurations start it."
+                ),
+            )
+            return
+        from .client_dialog import ClientConfigDialog
+
+        self.client_dialog = ClientConfigDialog(
+            self.root,
+            self.controller,
+            shim_path=str(shim_path),
+            settings_path=str(resolve_settings_location().path),
+            on_close=lambda: setattr(self, "client_dialog", None),
         )
 
     def _build_about(self, parent: ttk.Frame) -> None:
@@ -1121,6 +1442,10 @@ class SettingsApplication:
     def close(self) -> None:
         if self.index_dialog is not None:
             self.index_dialog.task.cancel()
+        if self.client_dialog is not None:
+            self.client_dialog.on_close = None
+            self.client_dialog.close()
+            self.client_dialog = None
         if self._conflict_after_id is not None:
             try:
                 self.root.after_cancel(self._conflict_after_id)

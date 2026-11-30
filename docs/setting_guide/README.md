@@ -119,6 +119,32 @@ can also be selected with `Browse`.
 - The explanation below `profile.name` changes with the selected profile and says
   what it is for and when it should be avoided.
 
+### The MCP Connection tab
+
+The `MCP Connection` tab sets how agent clients reach the server.
+
+1. `Transport mode` selects `Python direct` or `Rust shim`. `Confirm transport
+   switch` saves the selection after the checks in the tab pass.
+2. `Python interpreter` names the interpreter that runs the server. `Use the
+   interpreter of this window` enters the interpreter that runs Settings.
+3. `Standalone program path` and `SHA-256` name the launcher and its published
+   digest. `Get from GitHub release` reads the release of the installed version
+   and compares the file with the released asset. `Download` copies the released
+   launcher into `launcher` inside the working files folder. It is available only
+   when no matching file is there. `Check program` hashes the file and reads its
+   version.
+4. The line below the buttons names the source of the SHA-256: a GitHub release,
+   or an entry by hand.
+5. `Current state` shows the saved mode, the verified running host, and the
+   discovery manifest that the launcher uses. `Generate now` generates the
+   manifest ahead of the next start.
+6. `Update client configurations…` opens a window over the configuration files
+   of Codex CLI, Claude Code, Zcode CLI, and the DSH web profile. The window shows
+   the change that brings each COMSOL MCP entry to the one entry point. `Apply
+   with backup` asks once and writes a backup copy beside each file before the
+   edit. `Restore last backup` restores the newest backup while the file is still
+   as written.
+
 Only one Settings window can edit a file at a time. If the user opens it again, the
 second window explains that Settings is already open. If another program changes
 the same file while the window is open, saving stops so that neither copy silently

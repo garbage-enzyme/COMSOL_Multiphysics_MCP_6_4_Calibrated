@@ -719,6 +719,7 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `settings_gui/tests/__init__.py` — The file marks the independent repository-only Settings GUI test package.
 - `settings_gui/tests/conftest.py` — The file isolates GUI tests under a temporary ASCII ProgramData root.
 - `settings_gui/tests/test_app.py` — The module performs bounded real-Tk construction, invalid-style, language, and startup-version tests.
+- `settings_gui/tests/test_app_transport083.py` — The module drives the MCP Connection additions through real Tk buttons in separate processes: the GitHub release lookup, an offline lookup, a download, a discovery manifest generation on request, and the client configuration dialog that applies and restores a change. Every network and file action is a stand-in.
 - `settings_gui/tests/test_transport.py` — The tests cover the MCP Connection logic without Tk: binary verification before execution, UNKNOWN process observations, switch planning, and separate configured and active modes.
 - `settings_gui/tests/test_client_config.py` — The tests cover the client configuration migration on copies: every client state, one edit per file format, comments and line endings that stay, edits outside the entry that write nothing, and backup and rollback rules.
 - `settings_gui/tests/test_transport_release.py` — The tests cover the release identity and the discovery manifest state without a network: a verified, mismatching, missing, and unavailable launcher, the offline copy, the state of the manifest cache, a generation that succeeds and one that fails, and the release record of a switch plan.
@@ -764,7 +765,8 @@ The map excludes untracked generated files, caches, local runtime artifacts, lic
 - `settings_gui/posix_ownership.py` — The module provides advisory settings ownership and baseline identity checks on POSIX.
 - `settings_gui/tests/test_xdg_shortcut.py` — The tests verify launcher quoting, actual argv, ownership, collision, and publication failure recovery.
 - `settings_gui/xdg_shortcut.py` — The module creates, verifies, restores, and removes exact owned XDG launchers without foreign-file overwrite.
-- `settings_gui/transport.py` — The module implements the MCP Connection tab logic: shim binary verification, host observation that keeps UNKNOWN evidence, the switch plan, and configured versus verified active mode.
+- `settings_gui/transport.py` — The module implements the MCP Connection tab logic: shim binary verification, host observation that keeps UNKNOWN evidence, the switch plan, configured versus verified active mode, the release identity of a launcher file with an offline copy, and the state of the discovery manifest the launcher uses.
+- `settings_gui/client_dialog.py` — The module shows the COMSOL MCP entry of each known client with the change that brings it to the one entry point. One confirmation applies every change with a backup copy beside each file, and one button restores the newest backup while the file is still as written.
 
 - `comsol_mcp/jobs/tasks_public_engine.py` — The module routes Tasks through registered public job guards and preserves cancellation attempt identity.
 - `development_kit/tests/tasks_stdio_fixture.py` — The private fixture persists fixed fake jobs and completes them only after a test-owned barrier.

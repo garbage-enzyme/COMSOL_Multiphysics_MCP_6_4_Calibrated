@@ -452,8 +452,8 @@ msgstr "已验证的 shim 独立程序报告的版本。由切换确认写入。
 msgid "Target triple the verified shim binary reports. Set by the switch confirmation."
 msgstr "已验证的 shim 独立程序报告的目标平台三元组。由切换确认写入。"
 
-msgid "Python interpreter that runs the server. The standalone launcher starts it. Leave it empty only when the client launch command names the interpreter."
-msgstr "运行服务器的 Python 解释器。独立启动器通过它启动服务器。仅当客户端启动命令已写明解释器时才可留空。"
+msgid "Python interpreter that runs the server. The standalone launcher starts the server with it."
+msgstr "运行服务器的 Python 解释器。独立启动器通过它启动服务器。"
 
 msgid "Where the trusted SHA-256 came from: a project release or a manual import."
 msgstr "受信任的 SHA-256 的来源：项目发布版本或手动导入。"
@@ -610,6 +610,159 @@ msgstr "语义搜索尚未就绪"
 
 msgid "Enable manual search and choose valid lexical, semantic-index, and model assets first."
 msgstr "请先启用手册搜索，并选择有效的词法索引、语义索引和模型资源。"
+
+msgid "Python interpreter"
+msgstr "Python 解释器"
+
+msgid "Use the interpreter of this window"
+msgstr "使用本窗口所在的解释器"
+
+msgid "Get from GitHub release"
+msgstr "从 GitHub 发布版本获取"
+
+msgid "Download"
+msgstr "下载"
+
+msgid "SHA-256 source: GitHub release {tag} ({asset}), verified {time}."
+msgstr "SHA-256 来源：GitHub 发布版本 {tag}（{asset}），核实时间 {time}。"
+
+msgid "SHA-256 source: entered by hand ({time})."
+msgstr "SHA-256 来源：手动输入（{time}）。"
+
+msgid "SHA-256 source: not recorded."
+msgstr "SHA-256 来源：未记录。"
+
+msgid "Verified against GitHub release {tag}: this file is {asset}."
+msgstr "已对照 GitHub 发布版本 {tag} 核实：此文件即 {asset}。"
+
+msgid " (from the offline copy)"
+msgstr "（来自离线副本）"
+
+msgid "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}."
+msgstr "{file} 不是 {tag} 发布的 {asset}。其 SHA-256 为 {sha256}。"
+
+msgid "No launcher file at {path}. The release {tag} provides {asset}."
+msgstr "{path} 处没有启动器文件。发布版本 {tag} 提供 {asset}。"
+
+msgid "(empty)"
+msgstr "（空）"
+
+msgid "Nothing can be verified: {detail}"
+msgstr "无法核实任何内容：{detail}"
+
+msgid "The GitHub release could not be read: {detail}"
+msgstr "无法读取 GitHub 发布版本：{detail}"
+
+msgid "Looking up the GitHub release..."
+msgstr "正在查询 GitHub 发布版本…"
+
+msgid "Downloading {asset} from GitHub release {tag}..."
+msgstr "正在从 GitHub 发布版本 {tag} 下载 {asset}…"
+
+msgid "Generate now"
+msgstr "立即生成"
+
+msgid "Discovery manifest: not needed for transport python."
+msgstr "发现清单：transport 为 python 时不需要。"
+
+msgid "Discovery manifest: ready."
+msgstr "发现清单：已就绪。"
+
+msgid "Discovery manifest: out of date. It is generated again at the next start."
+msgstr "发现清单：已过期。下次启动时重新生成。"
+
+msgid "Discovery manifest: none yet. It is generated at the next start."
+msgstr "发现清单：尚无。下次启动时生成。"
+
+msgid "Discovery manifest: no interpreter is set, so it cannot be generated."
+msgstr "发现清单：未设置解释器，无法生成。"
+
+msgid "Discovery manifest: the last generation failed: {detail}"
+msgstr "发现清单：上次生成失败：{detail}"
+
+msgid "Discovery manifest: the state is unknown: {detail}"
+msgstr "发现清单：状态未知：{detail}"
+
+msgid "Generating the discovery manifest..."
+msgstr "正在生成发现清单…"
+
+msgid "The discovery manifest was not generated: {detail}"
+msgstr "发现清单未生成：{detail}"
+
+msgid "Client configurations"
+msgstr "客户端配置"
+
+msgid "Each agent client names the server in its own configuration file. With the standalone launcher as the entry point, a transport switch in this window changes no client file."
+msgstr "每个 agent 客户端在自己的配置文件中指定服务器。以独立启动器作为入口后，在本窗口切换传输方式不需要改动任何客户端文件。"
+
+msgid "Update client configurations…"
+msgstr "更新客户端配置…"
+
+msgid "Update client configurations"
+msgstr "更新客户端配置"
+
+msgid "Select and verify the standalone program first. The client configurations start it."
+msgstr "请先选择并校验独立程序。客户端配置启动的就是它。"
+
+msgid "No configuration file"
+msgstr "没有配置文件"
+
+msgid "The file cannot be read"
+msgstr "无法读取该文件"
+
+msgid "Not configured for COMSOL MCP"
+msgstr "未配置 COMSOL MCP"
+
+msgid "Already up to date"
+msgstr "已是最新"
+
+msgid "Needs the update"
+msgstr "需要更新"
+
+msgid "The entry has a shape this window does not edit"
+msgstr "该条目的结构本窗口不编辑"
+
+msgid "Each agent client names the server in its own configuration file. The change below brings the COMSOL MCP entry to the one entry point. Each edit keeps a backup copy beside the file."
+msgstr "每个 agent 客户端在自己的配置文件中指定服务器。下面的改动把 COMSOL MCP 条目统一到唯一入口。每次编辑都会在文件旁保留一份备份。"
+
+msgid "Scan again"
+msgstr "重新扫描"
+
+msgid "Apply with backup"
+msgstr "应用（先备份）"
+
+msgid "Restore last backup"
+msgstr "恢复上次的备份"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "The client configurations cannot be read: {detail}"
+msgstr "无法读取客户端配置：{detail}"
+
+msgid "{count} configuration file(s) need the update."
+msgstr "{count} 个配置文件需要更新。"
+
+msgid "Nothing needs an update."
+msgstr "没有需要更新的内容。"
+
+msgid "Update {count} configuration file(s): {clients}? A backup copy is written beside each file before the edit."
+msgstr "更新 {count} 个配置文件（{clients}）？编辑前会在每个文件旁写入一份备份。"
+
+msgid "Nothing was changed."
+msgstr "未做任何改动。"
+
+msgid "Updated: {clients}. Each file has a backup copy beside it."
+msgstr "已更新：{clients}。每个文件旁都有一份备份。"
+
+msgid "No backup to restore."
+msgstr "没有可恢复的备份。"
+
+msgid "Restored the backup of: {clients}."
+msgstr "已恢复备份：{clients}。"
+
+msgid "Nothing was restored."
+msgstr "未恢复任何内容。"
 
 msgid "Application launcher"
 msgstr "应用启动器"

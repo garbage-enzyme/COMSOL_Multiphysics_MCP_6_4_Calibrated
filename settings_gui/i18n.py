@@ -224,10 +224,7 @@ MESSAGE_IDS = (
     "Expected SHA-256 of the shim binary. Required when transport is 'shim'.",
     "Version the verified shim binary reports. Set by the switch confirmation.",
     "Target triple the verified shim binary reports. Set by the switch confirmation.",
-    (
-        "Python interpreter that runs the server. The standalone launcher starts it. "
-        "Leave it empty only when the client launch command names the interpreter."
-    ),
+    "Python interpreter that runs the server. The standalone launcher starts the server with it.",
     "Where the trusted SHA-256 came from: a project release or a manual import.",
     "Repository that published the release.",
     "Release tag that published the asset.",
@@ -283,6 +280,71 @@ MESSAGE_IDS = (
     "Choose or generate a valid SQLite manual index before enabling search.",
     "Semantic search is not ready",
     "Enable manual search and choose valid lexical, semantic-index, and model assets first.",
+    "Python interpreter",
+    "Use the interpreter of this window",
+    "Get from GitHub release",
+    "Download",
+    "SHA-256 source: GitHub release {tag} ({asset}), verified {time}.",
+    "SHA-256 source: entered by hand ({time}).",
+    "SHA-256 source: not recorded.",
+    "Verified against GitHub release {tag}: this file is {asset}.",
+    " (from the offline copy)",
+    "{file} is not the released {asset} of {tag}. Its SHA-256 is {sha256}.",
+    "No launcher file at {path}. The release {tag} provides {asset}.",
+    "(empty)",
+    "Nothing can be verified: {detail}",
+    "The GitHub release could not be read: {detail}",
+    "Looking up the GitHub release...",
+    "Downloading {asset} from GitHub release {tag}...",
+    "Generate now",
+    "Discovery manifest: not needed for transport python.",
+    "Discovery manifest: ready.",
+    "Discovery manifest: out of date. It is generated again at the next start.",
+    "Discovery manifest: none yet. It is generated at the next start.",
+    "Discovery manifest: no interpreter is set, so it cannot be generated.",
+    "Discovery manifest: the last generation failed: {detail}",
+    "Discovery manifest: the state is unknown: {detail}",
+    "Generating the discovery manifest...",
+    "The discovery manifest was not generated: {detail}",
+    "Client configurations",
+    (
+        "Each agent client names the server in its own configuration file. With the "
+        "standalone launcher as the entry point, a transport switch in this window "
+        "changes no client file."
+    ),
+    "Update client configurations…",
+    "Update client configurations",
+    (
+        "Select and verify the standalone program first. The client configurations "
+        "start it."
+    ),
+    "No configuration file",
+    "The file cannot be read",
+    "Not configured for COMSOL MCP",
+    "Already up to date",
+    "Needs the update",
+    "The entry has a shape this window does not edit",
+    (
+        "Each agent client names the server in its own configuration file. The change "
+        "below brings the COMSOL MCP entry to the one entry point. Each edit keeps a "
+        "backup copy beside the file."
+    ),
+    "Scan again",
+    "Apply with backup",
+    "Restore last backup",
+    "Close",
+    "The client configurations cannot be read: {detail}",
+    "{count} configuration file(s) need the update.",
+    "Nothing needs an update.",
+    (
+        "Update {count} configuration file(s): {clients}? A backup copy is written "
+        "beside each file before the edit."
+    ),
+    "Nothing was changed.",
+    "Updated: {clients}. Each file has a backup copy beside it.",
+    "No backup to restore.",
+    "Restored the backup of: {clients}.",
+    "Nothing was restored.",
 )
 
 _LAUNCHER_MESSAGES = {

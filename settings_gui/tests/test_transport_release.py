@@ -433,6 +433,44 @@ def test_the_plan_records_the_release_only_when_it_names_the_verified_digest():
     assert normalize_settings_document(planned)["errors"] == []
 
 
+def test_a_downloaded_launcher_gets_the_record_of_its_release():
+    asset = release_source.ReleaseAsset(ASSET, len(PAYLOAD), f"sha256:{SHA}", "https://x/a")
+    offered = transport.ReleaseIdentity(
+        "missing",
+        "file_missing",
+        "no file",
+        tag="v0.8.2",
+        asset_name=ASSET,
+        released_sha256=SHA,
+        asset=asset,
+    )
+    record = transport.identity_provenance(offered)
+    assert record == {
+        "kind": "github_release",
+        "repository": release_source.PROJECT_REPOSITORY,
+        "tag": "v0.8.2",
+        "asset": ASSET,
+        "digest": SHA,
+        "verified_at": record["verified_at"],
+    }
+    # The record is accepted by the settings validator beside its digest.
+    document = default_settings_document()
+    document["shim_binary"] = {
+        "path": "D:/launcher/comsol-mcp-shim.exe",
+        "sha256": SHA,
+        "version": transport.host_admission.EXPECTED_SHIM_VERSION,
+        "platform": PLATFORM,
+        "source": record,
+    }
+    assert normalize_settings_document(document)["errors"] == []
+    assert (
+        transport.identity_provenance(
+            transport.ReleaseIdentity("unavailable", "asset_not_found", "none")
+        )
+        is None
+    )
+
+
 def _verified() -> transport.BinaryCheck:
     return transport.BinaryCheck(
         True,

@@ -176,6 +176,8 @@ def _scenario_constructs_every_tab_and_field() -> None:
             "semantic_docs.root",
             "semantic_docs.model_path",
             "ownership.owner",
+            # The interpreter row lives on the transport tab.
+            "python.executable",
         }
         assert "shared" not in TAB_IDS
         assert _field_keys(app, "profile") == [

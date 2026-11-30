@@ -56,6 +56,15 @@ LINT_TARGETS = (
     "comsol_mcp/process_launch.py",
     "settings_gui/transport.py",
     "settings_gui/tests/test_transport.py",
+    # 0.8.3: the launcher release identity, the client configuration
+    # migration, and the MCP Connection additions with their tests.
+    "comsol_mcp/release_source.py",
+    "settings_gui/client_config.py",
+    "settings_gui/client_dialog.py",
+    "settings_gui/tests/test_client_config.py",
+    "settings_gui/tests/test_transport_release.py",
+    "settings_gui/tests/test_app_transport083.py",
+    "development_kit/tests/test_release_source.py",
     "development_kit/tests/test_process_launch.py",
     "development_kit/tests/test_detached_launch_windows.py",
     "development_kit/scripts/shim_independent_owner_probe.py",
@@ -176,6 +185,9 @@ MYPY_GROUPS = (
         "development_kit/scripts/paired_coverage.py",
         "comsol_mcp/adapter/wavelength_controls.py",
         "comsol_mcp/discovery_manifest.py",
+        # 0.8.3: the launcher release identity. It reads the GitHub API and
+        # writes one cache file; it stays typed and import-light.
+        "comsol_mcp/release_source.py",
         "comsol_mcp/platform_support.py",
         "comsol_mcp/posix_lock.py",
         "comsol_mcp/strict_wavelength.py",
