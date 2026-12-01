@@ -7,6 +7,7 @@ configuration files of the four clients, with private paths replaced.
 from __future__ import annotations
 
 import json
+import os
 import tomllib
 from pathlib import Path
 
@@ -542,7 +543,9 @@ def test_the_history_is_newest_first(tmp_path: Path):
     assert [record.applied_at for record in history] == [second.applied_at, first.applied_at]
 
 
-def test_the_same_launcher_path_in_another_spelling_is_current(tmp_path: Path):
+def _codex_status_in_another_spelling(tmp_path: Path):
+    """The status of a Codex entry whose launcher is named with forward
+    slashes and in upper case, as Windows accepts it."""
     text = f"""[mcp_servers.comsol]
 command = '{OLD_SHIM}'
 env = {{ COMSOL_MCP_SETTINGS_PATH = "{SETTINGS_TOML}" }}
@@ -554,8 +557,23 @@ env = {{ COMSOL_MCP_SETTINGS_PATH = "{SETTINGS_TOML}" }}
         for item in client_config.scan(home=home, shim_path=forward, settings_path=SETTINGS)
         if item.client.key == "codex"
     )
+    return forward, status
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows folds path spelling; POSIX does not")
+def test_the_same_launcher_path_in_another_spelling_is_current(tmp_path: Path):
+    forward, status = _codex_status_in_another_spelling(tmp_path)
     assert status.state == "current"
     assert client_config.plan(status, shim_path=forward, settings_path=SETTINGS) is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX keeps case and both separators distinct")
+def test_another_spelling_is_another_file_on_posix(tmp_path: Path):
+    """On POSIX a path in another case is another file, so the entry is not
+    the launcher the user selected."""
+    forward, status = _codex_status_in_another_spelling(tmp_path)
+    assert status.state == "legacy"
+    assert client_config.plan(status, shim_path=forward, settings_path=SETTINGS) is not None
 
 
 def test_a_boolean_key_elsewhere_in_the_file_is_not_a_difference(tmp_path: Path):

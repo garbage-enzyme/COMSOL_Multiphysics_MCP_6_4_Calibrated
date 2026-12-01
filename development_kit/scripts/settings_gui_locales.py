@@ -210,8 +210,7 @@ ZH_CN = {
     "Update client configurations…": "更新客户端配置…",
     "Update client configurations": "更新客户端配置",
     (
-        "Select and verify the standalone program first. The client configurations "
-        "start it."
+        "Select and verify the standalone program first. The client configurations start it."
     ): "请先选择并校验独立程序。客户端配置启动的就是它。",
     "No configuration file": "没有配置文件",
     "The file cannot be read": "无法读取该文件",
@@ -242,8 +241,7 @@ ZH_CN = {
     "Nothing was restored.": "未恢复任何内容。",
     "Check and recover…": "检查并恢复…",
     (
-        "That host answered discovery only, so the next start recovers the record on "
-        "its own."
+        "That host answered discovery only, so the next start recovers the record on its own."
     ): "该主机只应答过发现请求，下次启动会自行恢复这条记录。",
     "That host started a worker.": "该主机启动过 worker。",
     "That host was the server.": "该主机就是服务器。",
@@ -262,8 +260,7 @@ ZH_CN = {
     "That host {phase}.": "该主机{phase}。",
     "What the machine found": "机器核实到的结果",
     (
-        "Nothing of the previous host remains. The next start recovers the record on "
-        "its own."
+        "Nothing of the previous host remains. The next start recovers the record on its own."
     ): "上一个主机没有留下任何进程。下次启动会自行恢复这条记录。",
     "The record could not be proven clean: {reason}": "无法证明这条记录已经清理干净：{reason}",
     "Recovery is refused: {reason}": "恢复被拒绝：{reason}",
@@ -548,8 +545,7 @@ ZH_TW = {
     "Update client configurations…": "更新用戶端設定…",
     "Update client configurations": "更新用戶端設定",
     (
-        "Select and verify the standalone program first. The client configurations "
-        "start it."
+        "Select and verify the standalone program first. The client configurations start it."
     ): "請先選擇並校驗獨立程式。用戶端設定啟動的就是它。",
     "No configuration file": "沒有設定檔",
     "The file cannot be read": "無法讀取該檔案",
@@ -580,8 +576,7 @@ ZH_TW = {
     "Nothing was restored.": "未還原任何內容。",
     "Check and recover…": "檢查並還原…",
     (
-        "That host answered discovery only, so the next start recovers the record on "
-        "its own."
+        "That host answered discovery only, so the next start recovers the record on its own."
     ): "該主機只應答過發現請求，下次啟動會自行還原這條記錄。",
     "That host started a worker.": "該主機啟動過 worker。",
     "That host was the server.": "該主機就是伺服器。",
@@ -600,8 +595,7 @@ ZH_TW = {
     "That host {phase}.": "該主機{phase}。",
     "What the machine found": "機器核實到的結果",
     (
-        "Nothing of the previous host remains. The next start recovers the record on "
-        "its own."
+        "Nothing of the previous host remains. The next start recovers the record on its own."
     ): "上一個主機沒有留下任何處理程序。下次啟動會自行還原這條記錄。",
     "The record could not be proven clean: {reason}": "無法證明這條記錄已經清理乾淨：{reason}",
     "Recovery is refused: {reason}": "還原被拒絕：{reason}",

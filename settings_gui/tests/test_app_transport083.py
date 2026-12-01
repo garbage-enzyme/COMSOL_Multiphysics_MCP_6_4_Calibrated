@@ -78,12 +78,14 @@ def _restore(transport_module, original) -> None:
         setattr(transport_module, name, value)
 
 
-def _shim_document(runtime: Path | None = None) -> dict:
+def _shim_document(tmp: Path) -> dict:
+    """A shim document whose runtime directory is under the test directory, so
+    the same scenario runs on Windows and on POSIX."""
     from comsol_mcp.settings import default_settings_document
 
     document = default_settings_document()
     document["transport"] = "shim"
-    document["runtime"]["directory"] = str(runtime or "D:/mcp_tests/transport083-runtime")
+    document["runtime"]["directory"] = str(tmp / "runtime")
     document["shim_binary"] = {
         "path": str(Path(sys.executable)),
         "sha256": "a" * 64,
@@ -149,10 +151,10 @@ def _trust_text(controller, tag: str, asset: str, when: str) -> str:
     ).format(tag=tag, asset=asset, time=when)
 
 
-def _scenario_release_verified_then_switch() -> None:
+def _scenario_release_verified_then_switch(tmp: Path) -> None:
     module, original = _patched(identity=_verified_identity())
     try:
-        root, app, controller, store = _application(_shim_document())
+        root, app, controller, store = _application(_shim_document(tmp))
         try:
             app._shim_sha256_var.set("")
             _transport_button(app, controller, "Get from GitHub release").invoke()
@@ -190,7 +192,7 @@ def _scenario_release_verified_then_switch() -> None:
         _restore(module, original)
 
 
-def _scenario_release_offline_keeps_the_selection() -> None:
+def _scenario_release_offline_keeps_the_selection(tmp: Path) -> None:
     import settings_gui.transport as transport_module
 
     offline = transport_module.ReleaseIdentity(
@@ -198,7 +200,7 @@ def _scenario_release_offline_keeps_the_selection() -> None:
     )
     module, original = _patched(identity=offline)
     try:
-        root, app, controller, store = _application(_shim_document())
+        root, app, controller, store = _application(_shim_document(tmp))
         try:
             _transport_button(app, controller, "Get from GitHub release").invoke()
             offline_text = controller.text("Nothing can be verified: {detail}").format(
@@ -244,7 +246,7 @@ def _scenario_release_download_fills_the_launcher(tmp: Path) -> None:
 
     module, original = _patched(identity=missing, download=download)
     try:
-        root, app, controller, store = _application(_shim_document(tmp / "runtime"))
+        root, app, controller, store = _application(_shim_document(tmp))
         try:
             app._shim_path_var.set("")
             _transport_button(app, controller, "Get from GitHub release").invoke()
@@ -274,11 +276,11 @@ def _scenario_release_download_fills_the_launcher(tmp: Path) -> None:
         _restore(module, original)
 
 
-def _scenario_manifest_is_generated_on_request() -> None:
+def _scenario_manifest_is_generated_on_request(tmp: Path) -> None:
     import settings_gui.transport as transport_module
 
     states = {"now": "stale"}
-    cache = Path("D:/mcp_tests/transport083-runtime/shim-discovery.json")
+    cache = tmp / "runtime" / "shim-discovery.json"
 
     def manifest(document, runtime_dir=None, *, environ=None):
         problems = ("binding_changed:settings",) if states["now"] == "stale" else ()
@@ -290,7 +292,7 @@ def _scenario_manifest_is_generated_on_request() -> None:
 
     module, original = _patched(manifest=manifest, generate=generate)
     try:
-        root, app, controller, _store = _application(_shim_document())
+        root, app, controller, _store = _application(_shim_document(tmp))
         try:
             stale_text = controller.text(
                 "Discovery manifest: out of date. It is generated again at the next start."
@@ -347,7 +349,7 @@ def _scenario_client_dialog_applies_and_restores(tmp: Path) -> None:
         record,
     )[1]
     try:
-        root, app, controller, store = _application(_shim_document())
+        root, app, controller, store = _application(_shim_document(tmp))
         try:
             _transport_button(app, controller, "Update client configurations…").invoke()
             dialog = app.client_dialog
@@ -387,7 +389,7 @@ def _scenario_client_dialog_applies_and_restores(tmp: Path) -> None:
             delattr(config, name)
 
 
-def _scenario_admission_dialog_recovers() -> None:
+def _scenario_admission_dialog_recovers(tmp: Path) -> None:
     import settings_gui.transport as transport_module
     from comsol_mcp import host_admission
 
@@ -395,7 +397,7 @@ def _scenario_admission_dialog_recovers() -> None:
     preview_ready = {
         "state": "stale",
         "reason": "the recorded host exited",
-        "path": "D:/mcp_tests/transport083-runtime/host_admission.lock",
+        "path": str(tmp / "runtime" / "host_admission.lock"),
         "record_sha256": "c" * 64,
         "previous_host": {"pid": 4242, "transport_mode": "shim", "launch_phase": "worker"},
         "cleanup": {
@@ -459,7 +461,7 @@ def _scenario_admission_dialog_recovers() -> None:
     module, original = _patched()
     transport_module.observe_hosts = lambda *_args, **_kwargs: observations["now"]
     try:
-        root, app, controller, store = _application(_shim_document())
+        root, app, controller, store = _application(_shim_document(tmp))
         try:
             kept = controller.text(
                 "A previous {mode} host (PID {pid}) left its record. {detail}"
@@ -627,9 +629,4 @@ if __name__ == "__main__":
         scenario = _SCENARIOS[sys.argv[2]]
     except KeyError as exc:
         raise SystemExit(f"unknown Tk scenario: {sys.argv[2]}") from exc
-    import inspect
-
-    if "tmp" in inspect.signature(scenario).parameters:
-        scenario(Path(sys.argv[3]))
-    else:
-        scenario()
+    scenario(Path(sys.argv[3]))

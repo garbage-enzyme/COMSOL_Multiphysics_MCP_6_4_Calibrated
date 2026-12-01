@@ -84,7 +84,7 @@ def json_response(document: object) -> Response:
 def shim_document(runtime: Path | None = None, interpreter: str | None = "D:/envs/python.exe"):
     document = default_settings_document()
     document["transport"] = "shim"
-    document["runtime"]["directory"] = str(runtime or Path("D:/mcp_tests/runtime-fixture"))
+    document["runtime"]["directory"] = str(runtime or Path("X:/runtime-fixture"))
     document["python"] = {"executable": interpreter}
     return document
 
@@ -394,27 +394,31 @@ def test_a_failed_generation_is_reported_and_changes_no_state(
 # --- the switch plan -------------------------------------------------------
 
 
-def test_the_plan_fills_the_interpreter_and_records_a_verified_release():
+def test_the_plan_fills_the_interpreter_and_records_a_verified_release(tmp_path: Path):
+    # The validator reads paths as this platform does, so the files are named
+    # under the test directory.
+    shim = tmp_path / "launcher" / "comsol-mcp-shim.exe"
+    interpreter = str(tmp_path / "envs" / "python.exe")
+    other = str(tmp_path / "other" / "python.exe")
     document = default_settings_document()
-    planned = transport.plan_switch(
-        document, "shim", _verified(), interpreter="D:/envs/comsol-mcp/python.exe"
-    )
-    assert planned["python"]["executable"] == "D:/envs/comsol-mcp/python.exe"
-    document["python"] = {"executable": "D:/other/python.exe"}
-    planned = transport.plan_switch(
-        document, "shim", _verified(), interpreter="D:/envs/comsol-mcp/python.exe"
-    )
-    assert planned["python"]["executable"] == "D:/other/python.exe", "a named interpreter stays"
+    planned = transport.plan_switch(document, "shim", _verified(shim), interpreter=interpreter)
+    assert planned["python"]["executable"] == interpreter
+    document["python"] = {"executable": other}
+    planned = transport.plan_switch(document, "shim", _verified(shim), interpreter=interpreter)
+    assert planned["python"]["executable"] == other, "a named interpreter stays"
     # Python transport needs the interpreter as well: the launcher starts it.
     planned = transport.plan_switch(
-        default_settings_document(), "python", None, interpreter="D:/envs/comsol-mcp/python.exe"
+        default_settings_document(), "python", None, interpreter=interpreter
     )
     assert planned["transport"] == "python"
-    assert planned["python"]["executable"] == "D:/envs/comsol-mcp/python.exe"
+    assert planned["python"]["executable"] == interpreter
     assert normalize_settings_document(planned)["errors"] == []
 
 
-def test_the_plan_records_the_release_only_when_it_names_the_verified_digest():
+def test_the_plan_records_the_release_only_when_it_names_the_verified_digest(
+    tmp_path: Path,
+):
+    verified = _verified(tmp_path / "launcher" / "comsol-mcp-shim.exe")
     release = {
         "kind": "github_release",
         "repository": "owner/repository",
@@ -423,21 +427,19 @@ def test_the_plan_records_the_release_only_when_it_names_the_verified_digest():
         "digest": "a" * 64,
         "verified_at": "ignored",
     }
-    planned = transport.plan_switch(
-        default_settings_document(), "shim", _verified(), source=release
-    )
+    planned = transport.plan_switch(default_settings_document(), "shim", verified, source=release)
     source = planned["shim_binary"]["source"]
     assert source["kind"] == "github_release" and source["asset"] == ASSET
     assert source["digest"] == "a" * 64
     assert source["verified_at"] != "ignored", "the time of this confirmation is recorded"
     # A release record of another digest does not describe this selection.
     other = {**release, "digest": "b" * 64}
-    planned = transport.plan_switch(default_settings_document(), "shim", _verified(), source=other)
+    planned = transport.plan_switch(default_settings_document(), "shim", verified, source=other)
     assert planned["shim_binary"]["source"]["kind"] == "manual"
     assert normalize_settings_document(planned)["errors"] == []
 
 
-def test_a_downloaded_launcher_gets_the_record_of_its_release():
+def test_a_downloaded_launcher_gets_the_record_of_its_release(tmp_path: Path):
     asset = release_source.ReleaseAsset(ASSET, len(PAYLOAD), f"sha256:{SHA}", "https://x/a")
     offered = transport.ReleaseIdentity(
         "missing",
@@ -460,7 +462,7 @@ def test_a_downloaded_launcher_gets_the_record_of_its_release():
     # The record is accepted by the settings validator beside its digest.
     document = default_settings_document()
     document["shim_binary"] = {
-        "path": "D:/launcher/comsol-mcp-shim.exe",
+        "path": str(tmp_path / "launcher" / "comsol-mcp-shim.exe"),
         "sha256": SHA,
         "version": transport.host_admission.EXPECTED_SHIM_VERSION,
         "platform": PLATFORM,
@@ -475,23 +477,23 @@ def test_a_downloaded_launcher_gets_the_record_of_its_release():
     )
 
 
-def _verified() -> transport.BinaryCheck:
+def _verified(path: Path) -> transport.BinaryCheck:
     return transport.BinaryCheck(
         True,
         "verified",
-        path="D:/launcher/comsol-mcp-shim.exe",
+        path=str(path),
         sha256="a" * 64,
         version=transport.host_admission.EXPECTED_SHIM_VERSION,
         platform=PLATFORM,
     )
 
 
-def test_a_check_result_without_a_digest_verifies_nothing():
+def test_a_check_result_without_a_digest_verifies_nothing(tmp_path: Path):
     """A shim switch needs the digest the program was verified against."""
     unchecked = transport.BinaryCheck(
         True,
         "verified",
-        path="D:/launcher/comsol-mcp-shim.exe",
+        path=str(tmp_path / "launcher" / "comsol-mcp-shim.exe"),
         sha256=None,
         version=transport.host_admission.EXPECTED_SHIM_VERSION,
         platform=PLATFORM,

@@ -438,7 +438,8 @@ def test_the_provenance_is_a_settings_source(tmp_path):
         "profile": {"name": "core"},
         "transport": "python",
         "shim_binary": {
-            "path": "D:/shim/comsol-mcp-shim.exe",
+            # The validator reads the path as this platform does.
+            "path": str(tmp_path / "shim" / "comsol-mcp-shim.exe"),
             "sha256": WINDOWS_SHA,
             "version": "0.8.2",
             "platform": "x86_64-pc-windows-gnu",

@@ -404,8 +404,13 @@ def test_real_stdio_server_writes_the_manifest_bytes(core_manifest, manifest_set
                 assert body.startswith(prefix) and body.endswith("}")
                 assert body[len(prefix) : -1] == _payload(core_manifest, *key)
         finally:
-            server.stdin.close()
-            server.wait(timeout=30)
+            # Both pipes are closed here; one left to the collector warns later,
+            # in whichever test happens to run when it is collected.
+            try:
+                server.stdin.close()
+                server.wait(timeout=30)
+            finally:
+                server.stdout.close()
 
 
 def test_the_manifest_binds_the_environment_at_entry_not_what_settings_export(
@@ -418,7 +423,9 @@ def test_the_manifest_binds_the_environment_at_entry_not_what_settings_export(
     from comsol_mcp.settings import JDK_HOME_ENV
 
     document = json.loads(manifest_settings.read_text(encoding="utf-8"))
-    document["java"] = {"java_home": None, "jdk_home": "D:/COMSOL64/Multiphysics/java/win64/jre"}
+    # An absolute path as this platform reads it; the value needs no directory.
+    jdk_home = manifest_settings.parent / "jre"
+    document["java"] = {"java_home": None, "jdk_home": str(jdk_home)}
     manifest_settings.write_text(json.dumps(document), encoding="utf-8")
     monkeypatch.delenv(JDK_HOME_ENV, raising=False)
     seen: dict[str, object] = {}
@@ -432,7 +439,7 @@ def test_the_manifest_binds_the_environment_at_entry_not_what_settings_export(
     monkeypatch.setattr(discovery_manifest, "current_binding", spy)
     manifest = build_manifest()
     exported = os.environ.get(JDK_HOME_ENV)
-    assert exported and Path(exported) == Path("D:/COMSOL64/Multiphysics/java/win64/jre"), (
+    assert exported and Path(exported) == jdk_home, (
         "loading the settings exported the variable into this process"
     )
     assert seen == {"explicit": True, "jdk_home": None}, seen
