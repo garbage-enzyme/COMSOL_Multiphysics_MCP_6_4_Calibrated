@@ -1306,6 +1306,12 @@ fn launch_phase(lock: &Value) -> Option<&str> {
     lock.pointer("/launch/phase").and_then(Value::as_str)
 }
 
+/// What the inventory check of a lost containment covers, by phase.
+const DISCOVERY_SCOPE: &str =
+    "the host recorded that it started no worker; no live child of it remains";
+const WORKER_SCOPE: &str = "the host recorded its worker; the worker is gone, and no live \
+     child of the host or of the worker remains";
+
 fn verify_stale_cleanup_inner(
     lock: &Value,
     runtime: &Path,
@@ -1374,7 +1380,17 @@ fn verify_stale_cleanup_inner(
         .and_then(Value::as_object)
         .and_then(|map| map.get("kind"))
         .and_then(Value::as_str);
-    let discovery_only = launch_phase(lock) == Some("discovery");
+    // What the record says decides what a lost containment may rest on. A
+    // shim host holds the only handle of a kill-on-close job, and every
+    // process it starts is in that job unless it breaks away as a recorded
+    // independent owner. Caller decision 2026-12-01 (option A): a shim
+    // record that names its phase is recovered behind a lost containment
+    // when the inventory finds nothing the host started alive.
+    let phase = launch_phase(lock);
+    let shim_host = lock.get("shim").is_some_and(Value::is_object);
+    let discovery_only = phase == Some("discovery");
+    let worker_session = phase == Some("worker") && shim_host;
+    let contract_applies = discovery_only || worker_session;
     let mut scope = "kernel membership of the recorded host containment";
     let mut membership_unread = false;
     if containment_kind.is_some() {
@@ -1398,53 +1414,61 @@ fn verify_stale_cleanup_inner(
                     independent.push(json!({"pid": row.pid, "name": row.name, "role": role}));
                 }
             }
-            Err(_) if discovery_only && cfg!(windows) => {
-                // The host recorded that it started no worker, and it is
-                // dead. Windows closed its job with the last handle
-                // (WIN-CONTAIN-01), so the membership cannot be read. The
-                // most the host can have left is a direct child. Any live one
-                // is cleanup debt; the evidence says what was not read.
+            Err(_) if contract_applies && cfg!(windows) => {
+                // The host is dead, and Windows closed its job with the last
+                // handle (WIN-CONTAIN-01), so the membership cannot be read.
+                // The record carries what matters: what the host started.
+                // Every process it started was in its kill-on-close job. What
+                // the inventory can still see is a direct child of the host
+                // or of a recorded process; any live one is cleanup debt. The
+                // evidence says what was not read and what it rests on.
                 membership_unread = true;
-                scope = "the host recorded that it started no worker; no live child of it remains";
-                let holder = procinfo::probe(owner_pid);
-                for row in &rows {
-                    if row.ppid != owner_pid
-                        || row.pid == owner_pid
-                        || ignore_pids.contains(&row.pid)
-                    {
-                        continue;
-                    }
-                    let Probe::Alive(created) = procinfo::probe(row.pid) else {
-                        continue;
-                    };
-                    if created + CREATE_TIME_TOLERANCE_SECONDS < owner_created {
-                        continue; // Born before the host: not its child.
-                    }
-                    if let Probe::Alive(holder_created) = holder
-                        && (holder_created - owner_created).abs() > CREATE_TIME_TOLERANCE_SECONDS
-                        && created + CREATE_TIME_TOLERANCE_SECONDS >= holder_created
-                    {
-                        continue; // A child of the process that now reuses the PID.
-                    }
-                    let name = row.name.to_ascii_lowercase();
-                    if CONSOLE_HOSTS.contains(&name.as_str()) {
-                        descendants.push((
-                            row.pid,
-                            row.name.clone(),
-                            row.ppid,
-                            "console_host_in_use".to_owned(),
-                        ));
-                        continue;
-                    }
-                    match independent_role(row, created, &owners, &rows) {
-                        Some(role) => independent
-                            .push(json!({"pid": row.pid, "name": row.name, "role": role})),
-                        None => descendants.push((
-                            row.pid,
-                            row.name.clone(),
-                            row.ppid,
-                            "child".to_owned(),
-                        )),
+                scope = if discovery_only {
+                    DISCOVERY_SCOPE
+                } else {
+                    WORKER_SCOPE
+                };
+                for (root_pid, root_created, _role) in &roots {
+                    let holder = procinfo::probe(*root_pid);
+                    for row in &rows {
+                        if row.ppid != *root_pid
+                            || row.pid == *root_pid
+                            || ignore_pids.contains(&row.pid)
+                        {
+                            continue;
+                        }
+                        let Probe::Alive(created) = procinfo::probe(row.pid) else {
+                            continue;
+                        };
+                        if created + CREATE_TIME_TOLERANCE_SECONDS < *root_created {
+                            continue; // Born before the recorded process: not its child.
+                        }
+                        if let Probe::Alive(holder_created) = holder
+                            && (holder_created - root_created).abs() > CREATE_TIME_TOLERANCE_SECONDS
+                            && created + CREATE_TIME_TOLERANCE_SECONDS >= holder_created
+                        {
+                            continue; // A child of the process that now reuses the PID.
+                        }
+                        let name = row.name.to_ascii_lowercase();
+                        if CONSOLE_HOSTS.contains(&name.as_str()) {
+                            descendants.push((
+                                row.pid,
+                                row.name.clone(),
+                                row.ppid,
+                                "console_host_in_use".to_owned(),
+                            ));
+                            continue;
+                        }
+                        match independent_role(row, created, &owners, &rows) {
+                            Some(role) => independent
+                                .push(json!({"pid": row.pid, "name": row.name, "role": role})),
+                            None => descendants.push((
+                                row.pid,
+                                row.name.clone(),
+                                row.ppid,
+                                "child".to_owned(),
+                            )),
+                        }
                     }
                 }
             }
@@ -1481,9 +1505,34 @@ fn verify_stale_cleanup_inner(
             json!("the recorded containment cannot be read after the host exited");
         evidence["descendants"]["not_machine_verified"] =
             json!("kernel membership of the host containment");
+        let note = if worker_session {
+            "the membership of the host containment was not read; the host was a shim ".to_owned()
+                + "that recorded its worker, every process it started was in its "
+                + "kill-on-close job, the worker is gone, and no live child of the host "
+                + "or of the worker remains"
+        } else {
+            "the membership of the host containment was not read; the host recorded ".to_owned()
+                + "that it started no worker, and no live child of it remains"
+        };
         evidence["listeners"] = json!({
             "method": "not_machine_verified",
-            "note": "the membership of the host containment was not read; the host recorded                      that it started no worker, and no live child of it remains",
+            "note": note,
+        });
+        // Caller decision 2026-12-01 (option A): the record and the inventory
+        // stand in for the membership that died with the host.
+        evidence["basis"] = json!("launch_phase_contract");
+        evidence["contract"] = json!({
+            "decision": "caller decision 2026-12-01, option A",
+            "kill_on_close_job": "the shim held the only handle, and every process it "
+                .to_owned()
+                + "started was in the job unless it broke away as a recorded "
+                + "independent owner",
+            "verified": [
+                "the host is dead",
+                "no recorded owned process is alive",
+                "no live child of the host or of a recorded process remains",
+                "the solver lease is clear",
+            ],
         });
     }
     Ok(evidence)
@@ -2250,10 +2299,50 @@ mod tests {
             "the recorded containment cannot be read after the host exited"
         );
         assert_eq!(evidence["listeners"]["method"], "not_machine_verified");
-        // A host that recorded a worker keeps the operator flow.
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_worker_session_of_a_shim_is_recovered_on_the_contract() {
+        // Caller decision 2026-12-01 (option A): the shim's kill-on-close
+        // job ended with the host, the worker is gone, and no child remains.
+        let directory = scratch("job-name-lost-worker");
+        let mut lock = record(4242, 1.0);
+        lock["containment"] = json!({
+            "kind": "windows_job",
+            "name": r"Local\comsol_mcp_host_4242_never_created",
+        });
+        lock["shim"] = json!({"version": "0.8.3", "platform": "x86_64-pc-windows-gnu"});
         lock["launch"] = json!({"phase": "worker"});
+        lock["owned_processes"] = json!([
+            {"role": "worker", "pid": 434343, "process_create_time": 2.0}
+        ]);
+        let evidence = verify_stale_cleanup(&lock, &directory).unwrap();
+        assert_eq!(evidence["launch_phase"], "worker");
+        assert_eq!(evidence["basis"], "launch_phase_contract");
+        assert_eq!(
+            evidence["descendants"]["unavailable"],
+            "the recorded containment cannot be read after the host exited"
+        );
+        assert_eq!(
+            evidence["contract"]["decision"],
+            "caller decision 2026-12-01, option A"
+        );
+        assert_eq!(evidence["listeners"]["method"], "not_machine_verified");
+        let note = evidence["listeners"]["note"].as_str().unwrap();
+        assert!(note.contains("kill-on-close job"), "{note}");
+        assert!(
+            !note.contains("  "),
+            "a note has single spaces only: {note}"
+        );
+        let contract = evidence["contract"]["kill_on_close_job"].as_str().unwrap();
+        assert!(!contract.contains("  "), "{contract}");
+        // Without the shim identity the phase says nothing about a job.
+        lock.as_object_mut().unwrap().remove("shim");
         let error = verify_stale_cleanup(&lock, &directory).unwrap_err();
         assert_eq!(error.code, "admission_state_uncertain");
+        assert!(error.message.contains("--show"), "{}", error.message);
         let _ = fs::remove_dir_all(&directory);
     }
 }

@@ -314,10 +314,7 @@ MESSAGE_IDS = (
     ),
     "Update client configurations…",
     "Update client configurations",
-    (
-        "Select and verify the standalone program first. The client configurations "
-        "start it."
-    ),
+    ("Select and verify the standalone program first. The client configurations start it."),
     "No configuration file",
     "The file cannot be read",
     "Not configured for COMSOL MCP",
@@ -346,10 +343,7 @@ MESSAGE_IDS = (
     "Restored the backup of: {clients}.",
     "Nothing was restored.",
     "Check and recover…",
-    (
-        "That host answered discovery only, so the next start recovers the record on "
-        "its own."
-    ),
+    ("That host answered discovery only, so the next start recovers the record on its own."),
     "That host started a worker.",
     "That host was the server.",
     "That host may have started a server.",
@@ -362,10 +356,7 @@ MESSAGE_IDS = (
     "The previous host is running or cannot be verified. Close its client normally.",
     "That host {phase}.",
     "What the machine found",
-    (
-        "Nothing of the previous host remains. The next start recovers the record on "
-        "its own."
-    ),
+    ("Nothing of the previous host remains. The next start recovers the record on its own."),
     "The record could not be proven clean: {reason}",
     "Recovery is refused: {reason}",
     "Processes still attributable to the previous host:",
@@ -384,6 +375,11 @@ MESSAGE_IDS = (
     ),
     "Recovered. The record is archived as {name}.",
     "The record was not recovered: {reason}",
+    "That host answered discovery only.",
+    (
+        "That host started a worker, which ended with it, so the next start recovers "
+        "the record on its own."
+    ),
 )
 
 _LAUNCHER_MESSAGES = {

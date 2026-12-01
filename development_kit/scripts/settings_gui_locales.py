@@ -283,6 +283,11 @@ ZH_CN = {
     ): "请确认上一个主机（PID {pid}）没有任何进程仍在运行。它的记录会先归档，再被移除。本窗口不会结束任何进程。",
     "Recovered. The record is archived as {name}.": "已恢复。记录已归档为 {name}。",
     "The record was not recovered: {reason}": "记录未被恢复：{reason}",
+    "That host answered discovery only.": "该主机只应答过发现请求。",
+    (
+        "That host started a worker, which ended with it, so the next start recovers "
+        "the record on its own."
+    ): "该主机启动过 worker，worker 已随它结束，下次启动会自行恢复这条记录。",
     "Enter a valid absolute path or clear this setting.": "请输入有效的绝对路径，或清空此项。",
     "Enter an ASCII-only full path, or leave this setting empty.": "请输入仅含 ASCII 字符的完整路径，或将此项留空。",
     "Enter a valid absolute path.": "请输入有效的绝对路径。",
@@ -616,6 +621,11 @@ ZH_TW = {
     ): "請確認上一個主機（PID {pid}）沒有任何處理程序仍在執行。它的記錄會先歸檔，再被移除。本視窗不會結束任何處理程序。",
     "Recovered. The record is archived as {name}.": "已還原。記錄已歸檔為 {name}。",
     "The record was not recovered: {reason}": "記錄未被還原：{reason}",
+    "That host answered discovery only.": "該主機只應答過發現請求。",
+    (
+        "That host started a worker, which ended with it, so the next start recovers "
+        "the record on its own."
+    ): "該主機啟動過 worker，worker 已隨它結束，下次啟動會自行還原這條記錄。",
     "Enter a valid absolute path or clear this setting.": "請輸入有效的絕對路徑，或清除此項。",
     "Enter an ASCII-only full path, or leave this setting empty.": "請輸入僅含 ASCII 字元的完整路徑，或將此項留空。",
     "Enter a valid absolute path.": "請輸入有效的絕對路徑。",

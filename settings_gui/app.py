@@ -1146,16 +1146,33 @@ class SettingsApplication:
             admission = observation.admission
             stale = admission.get("state") == "stale"
             if stale:
-                sentences = {
-                    "discovery": _(
-                        "That host answered discovery only, so the next start "
-                        "recovers the record on its own."
-                    ),
-                    "worker": _("That host started a worker."),
-                    "server": _("That host was the server."),
-                }
-                detail = sentences.get(str(admission.get("launch_phase")))
-                if detail is None:
+                # The phase says what the host started. A shim host's record
+                # with a verified cleanup is recovered by the next start; any
+                # other record needs the operator, so the line says only
+                # what the host was.
+                phase = str(admission.get("launch_phase"))
+                verified = (admission.get("cleanup") or {}).get("state") == "verified"
+                if phase == "discovery":
+                    detail = (
+                        _(
+                            "That host answered discovery only, so the next start "
+                            "recovers the record on its own."
+                        )
+                        if verified
+                        else _("That host answered discovery only.")
+                    )
+                elif phase == "worker":
+                    detail = (
+                        _(
+                            "That host started a worker, which ended with it, so the "
+                            "next start recovers the record on its own."
+                        )
+                        if verified
+                        else _("That host started a worker.")
+                    )
+                elif phase == "server":
+                    detail = _("That host was the server.")
+                else:
                     detail = _("That host may have started a server.")
                 kept = _("A previous {mode} host (PID {pid}) left its record. {detail}").format(
                     mode=admission.get("transport_mode"),

@@ -845,6 +845,12 @@ msgstr "已恢复。记录已归档为 {name}。"
 msgid "The record was not recovered: {reason}"
 msgstr "记录未被恢复：{reason}"
 
+msgid "That host answered discovery only."
+msgstr "该主机只应答过发现请求。"
+
+msgid "That host started a worker, which ended with it, so the next start recovers the record on its own."
+msgstr "该主机启动过 worker，worker 已随它结束，下次启动会自行恢复这条记录。"
+
 msgid "Application launcher"
 msgstr "应用启动器"
 

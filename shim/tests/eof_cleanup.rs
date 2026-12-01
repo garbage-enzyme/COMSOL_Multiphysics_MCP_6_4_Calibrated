@@ -5,9 +5,11 @@
 //! settings identity, real admission record, real containment):
 //!
 //! - `eof_with_live_worker_keeps_the_record`: pipe EOF with a still-alive
-//!   worker keeps the record and refuses the next session (the old defect
-//!   released the record while the worker lived, so a second session could
-//!   start immediately).
+//!   worker keeps the record (the old defect released the record while the
+//!   worker lived). The next start admits only after the worker is verifiably
+//!   gone: on Windows the worker died with the shim's kill-on-close job, and
+//!   the record verifies that (option A); on POSIX the worker is alive in the
+//!   readable session, and the next start refuses until it exits.
 //! - `reply_then_die_answers_exactly_once` (G-DUP-01): a worker reply is
 //!   delivered exactly once; the crash close never answers the same id again.
 //! - `worker_orphan_descendant_keeps_the_record`: an observed worker exit
@@ -37,10 +39,12 @@
 //! worker's own bring-up reply contradicts. An explicit manifest keeps its
 //! contract: one generated under other settings refuses.
 //!
-//! Launch phase controls (0.8.3): a session that only used discovery
-//! records that it started no worker. After the client ends that session
-//! hard, the next start recovers the record on its own. A session that
-//! started a worker and was ended hard keeps the operator flow.
+//! Launch phase controls (0.8.3): a session records what it started. After
+//! the client ends it hard, the next start recovers the record on its own,
+//! for a session that only used discovery and for one that recorded a
+//! worker (caller decision 2026-12-01, option A: the worker tree was in the
+//! shim's kill-on-close job). A record without a phase keeps the operator
+//! flow.
 //!
 //! Platform note: on Windows a dead host's registry job dies with its last
 //! handle (WIN-CONTAIN-01), so a kept record stays operator-recoverable and
@@ -151,8 +155,12 @@ fn main() {
             a_discovery_only_session_is_recovered_after_a_hard_kill,
         ),
         (
-            "a_worker_session_killed_hard_still_needs_the_operator",
-            a_worker_session_killed_hard_still_needs_the_operator,
+            "a_worker_session_killed_hard_is_recovered_on_the_contract",
+            a_worker_session_killed_hard_is_recovered_on_the_contract,
+        ),
+        (
+            "a_record_without_a_phase_keeps_the_operator_flow",
+            a_record_without_a_phase_keeps_the_operator_flow,
         ),
     ];
     let mut failed = 0;
@@ -951,16 +959,46 @@ fn eof_with_live_worker_keeps_the_record() -> Result<(), String> {
     if cfg!(unix) && !pid_alive(worker_pid) {
         return Err("control premise broken: the worker died early".into());
     }
-    // A second session must NOT initialize while the record's cleanup is
-    // unverified (the defect let it start immediately).
+    // A second session must NOT initialize while the worker is alive. On
+    // Windows the worker died with the shim's kill-on-close job when the
+    // shim exited, so the next start verifies the cleanup from the record
+    // (caller decision 2026-12-01, option A) and recovers it. On POSIX the
+    // worker is alive in the readable session, and the next start refuses.
     let mut second = spawn_shim(&home, "echo");
     second.send(&json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {"protocolVersion": "2025-11-25", "capabilities": {}}
     }));
+    if cfg!(windows) {
+        let hello = second.read();
+        if hello.get("id") != Some(&json!(1)) {
+            return Err(format!(
+                "the next start did not recover the record: {hello}"
+            ));
+        }
+        let cleanup = &live_record(&home)["recovered_from"]["cleanup"];
+        let verified = cleanup["launch_phase"] == json!("worker")
+            && cleanup["basis"] == json!("launch_phase_contract")
+            && cleanup["owned_processes"][0]["state"] == json!("stale");
+        if !verified {
+            return Err(format!(
+                "the recovery did not verify the worker dead from the record: {cleanup}"
+            ));
+        }
+        let (second_code, second_stderr) = second.finish(Duration::from_secs(20));
+        if second_code != 0 {
+            return Err(format!(
+                "recovered session exit {second_code}: {second_stderr}"
+            ));
+        }
+        if lock_path(&home).exists() {
+            return Err("the recovered session did not release its record".into());
+        }
+        return Ok(());
+    }
     let (second_code, second_stderr) = second.finish(Duration::from_secs(20));
     if second_code == 0 {
-        return Err("a second session started while cleanup was unverified".into());
+        return Err("a second session started while the worker was alive".into());
     }
     if !second_stderr.contains("refusing to start") {
         return Err(format!("second session did not refuse: {second_stderr}"));
@@ -968,24 +1006,22 @@ fn eof_with_live_worker_keeps_the_record() -> Result<(), String> {
     if !lock_path(&home).exists() {
         return Err("the refusing session removed the kept record".into());
     }
-    // POSIX: once the worker exits by itself, the stale record verifies
-    // clean and a fresh session recovers automatically.
-    if cfg!(unix) {
-        wait_pid_gone(worker_pid, Duration::from_secs(20));
-        let mut third = spawn_shim(&home, "echo");
-        let hello = initialize(&mut third, 1);
-        if hello.get("id") != Some(&json!(1)) {
-            return Err(format!("recovery session failed: {hello}"));
-        }
-        let (third_code, third_stderr) = third.finish(Duration::from_secs(20));
-        if third_code != 0 {
-            return Err(format!(
-                "recovery session exit {third_code}: {third_stderr}"
-            ));
-        }
-        if lock_path(&home).exists() {
-            return Err("the recovered session did not release its record".into());
-        }
+    // Once the worker exits by itself, the stale record verifies clean and
+    // a fresh session recovers automatically.
+    wait_pid_gone(worker_pid, Duration::from_secs(20));
+    let mut third = spawn_shim(&home, "echo");
+    let hello = initialize(&mut third, 1);
+    if hello.get("id") != Some(&json!(1)) {
+        return Err(format!("recovery session failed: {hello}"));
+    }
+    let (third_code, third_stderr) = third.finish(Duration::from_secs(20));
+    if third_code != 0 {
+        return Err(format!(
+            "recovery session exit {third_code}: {third_stderr}"
+        ));
+    }
+    if lock_path(&home).exists() {
+        return Err("the recovered session did not release its record".into());
     }
     Ok(())
 }
@@ -1972,9 +2008,10 @@ fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), Strin
     )
 }
 
-/// A session that started a worker and was ended hard keeps the record for
-/// the operator: the worker tree is not proven gone by the record alone.
-fn a_worker_session_killed_hard_still_needs_the_operator() -> Result<(), String> {
+/// A session that recorded a worker is ended hard. The next start recovers
+/// the record on the contract: the worker tree was in the shim's
+/// kill-on-close job, the worker is gone, and no child of the host remains.
+fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), String> {
     let home = case_dir("worker-hard-kill");
     let python = stand_in_interpreter();
     let settings = launcher_settings(&home, "shim", Some(&python));
@@ -1991,6 +2028,58 @@ fn a_worker_session_killed_hard_still_needs_the_operator() -> Result<(), String>
         kept["launch"]["phase"] == json!("worker") && kept["state"] == json!("active"),
         &format!("the kept record does not say that a worker started: {kept}"),
     )?;
+
+    let (mut second, trace) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut second, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("the next start did not recover the worker record: {reply}"),
+    )?;
+    let cleanup = &live_record(&home)["recovered_from"]["cleanup"];
+    expect(
+        cleanup["launch_phase"] == json!("worker")
+            && cleanup["basis"] == json!("launch_phase_contract")
+            && cleanup["contract"]["decision"] == json!("caller decision 2026-12-01, option A"),
+        &format!("the recovery evidence does not name the contract: {cleanup}"),
+    )?;
+    // The recovered session is a full one: its own worker starts and serves.
+    let answer = call_stand_in_tool(&mut second, 3);
+    expect(
+        answer["result"]["served_by"] == json!("worker"),
+        &format!("the recovered session did not serve a tool call: {answer}"),
+    )?;
+    let (code, stderr) = second.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    expect(
+        trace_events(&trace)
+            .iter()
+            .any(|(event, facts)| event == "manifest_cross_check" && facts.contains("agrees=true")),
+        "the recovered session checked its worker against the manifest",
+    )
+}
+
+/// A record written before the phase was recorded says nothing about what
+/// the host started. It keeps the operator flow, as before.
+fn a_record_without_a_phase_keeps_the_operator_flow() -> Result<(), String> {
+    let home = case_dir("no-phase");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let (mut first, _) = spawn_launcher(&home, &settings, &[]);
+    let _ = initialize(&mut first, 1);
+    let answer = call_stand_in_tool(&mut first, 3);
+    expect(
+        answer["result"]["served_by"] == json!("worker"),
+        &format!("the first session did not start a worker: {answer}"),
+    )?;
+    hard_kill(&mut first);
+    // The same bytes an earlier shim would have left: no launch section.
+    let path = lock_path(&home);
+    let mut kept = live_record(&home);
+    kept.as_object_mut()
+        .expect("the record is a JSON object")
+        .remove("launch");
+    std::fs::write(&path, serde_json::to_vec_pretty(&kept).expect("record")).expect("write record");
+
     let (mut second, _) = spawn_launcher(&home, &settings, &[]);
     let (code, stderr) = second.finish(Duration::from_secs(15));
     expect(
@@ -1998,7 +2087,7 @@ fn a_worker_session_killed_hard_still_needs_the_operator() -> Result<(), String>
         &format!("expected the operator flow with exit 2, got {code}: {stderr}"),
     )?;
     expect(
-        live_record(&home)["launch"]["phase"] == json!("worker"),
-        "the record was kept",
+        !live_record(&home).get("launch").is_some(),
+        "the record was kept as it was",
     )
 }

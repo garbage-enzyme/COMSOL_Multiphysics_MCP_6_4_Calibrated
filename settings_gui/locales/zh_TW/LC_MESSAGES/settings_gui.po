@@ -845,6 +845,12 @@ msgstr "已還原。記錄已歸檔為 {name}。"
 msgid "The record was not recovered: {reason}"
 msgstr "記錄未被還原：{reason}"
 
+msgid "That host answered discovery only."
+msgstr "該主機只應答過發現請求。"
+
+msgid "That host started a worker, which ended with it, so the next start recovers the record on its own."
+msgstr "該主機啟動過 worker，worker 已隨它結束，下次啟動會自行還原這條記錄。"
+
 msgid "Application launcher"
 msgstr "應用程式啟動器"
 

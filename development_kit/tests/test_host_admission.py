@@ -2038,7 +2038,43 @@ def test_a_discovery_only_record_with_a_live_child_is_kept(runtime):
 
 
 @windows_parent_links
-def test_a_worker_phase_behind_a_lost_job_keeps_the_operator_flow(runtime):
+def test_a_worker_session_of_a_shim_is_recovered_on_the_contract(runtime):
+    # Caller decision 2026-12-01 (option A): the shim held the only handle of
+    # a kill-on-close job, the worker is gone, and no child remains.
+    report = _dead_host_behind_a_lost_job_without_children()
+    record = _contained_record(report)
+    record["shim"] = {"version": "0.8.3", "platform": "x86_64-pc-windows-gnu"}
+    record["launch"] = {"phase": "worker"}
+    record["owned_processes"] = [{"role": "worker", "pid": 434343, "process_create_time": 2.0}]
+    _write(ha.lock_path_for(runtime), record)
+    status = ha.status(runtime, assess_cleanup=True)
+    assert status["launch_phase"] == "worker"
+    assert status["cleanup"]["state"] == "verified", status["cleanup"]
+    claim = ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+    try:
+        cleanup = claim.document["recovered_from"]["cleanup"]
+        assert cleanup["launch_phase"] == "worker"
+        assert cleanup["basis"] == "launch_phase_contract"
+        assert cleanup["contract"]["decision"] == "caller decision 2026-12-01, option A"
+        assert cleanup["contract"]["verified"] == [
+            "the host is dead",
+            "no recorded owned process is alive",
+            "no live child of the host or of a recorded process remains",
+            "the solver lease is clear",
+        ]
+        assert cleanup["owned_processes"][0]["state"] == "stale"
+        assert cleanup["listeners"]["method"] == "not_machine_verified"
+        assert "kill-on-close job" in cleanup["listeners"]["note"]
+        assert "  " not in cleanup["listeners"]["note"]
+    finally:
+        assert ha.release(claim) is True
+    assert not (runtime / "admission_recovered").exists(), "no operator record"
+
+
+@windows_parent_links
+def test_a_worker_phase_without_the_shim_identity_keeps_the_operator_flow(runtime):
+    # The phase says what the host started. Only a shim record says that a
+    # kill-on-close job held it.
     report = _dead_host_behind_a_lost_job_without_children()
     record = _contained_record(report)
     record["launch"] = {"phase": "worker"}
@@ -2049,6 +2085,40 @@ def test_a_worker_phase_behind_a_lost_job_keeps_the_operator_flow(runtime):
     assert str(error.value).endswith(ha.OPERATOR_RECOVERY_HINT)
     assert ha.lock_path_for(runtime).read_bytes() == payload
     status = ha.status(runtime, assess_cleanup=True)
-    assert status["state"] == "stale"
     assert status["launch_phase"] == "worker"
     assert status["cleanup"]["state"] == "unverified"
+
+
+@windows_parent_links
+def test_a_worker_record_with_a_live_child_is_kept(runtime):
+    # The contract covers the job. A child the inventory still attributes to
+    # the host or to the worker is positive evidence, whatever the phase.
+    report = _dead_host_behind_a_lost_job()
+    orphan = psutil.Process(report["orphan"])
+    try:
+        record = _contained_record(report)
+        record["shim"] = {"version": "0.8.3", "platform": "x86_64-pc-windows-gnu"}
+        record["launch"] = {"phase": "worker"}
+        payload = _write(ha.lock_path_for(runtime), record)
+        with pytest.raises(ha.HostAdmissionError) as error:
+            ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+        assert error.value.reason_code == "admission_cleanup_unverified"
+        assert str(report["orphan"]) in str(error.value)
+        assert ha.lock_path_for(runtime).read_bytes() == payload
+        assert orphan.is_running()
+    finally:
+        orphan.kill()
+
+
+@windows_parent_links
+def test_a_server_phase_keeps_the_operator_flow(runtime):
+    # A Python host holds no kill-on-close job for what it started.
+    report = _dead_host_behind_a_lost_job_without_children()
+    record = _contained_record(report)
+    record["launch"] = {"phase": "server"}
+    payload = _write(ha.lock_path_for(runtime), record)
+    with pytest.raises(ha.HostAdmissionError) as error:
+        ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+    assert error.value.reason_code == "admission_state_uncertain"
+    assert str(error.value).endswith(ha.OPERATOR_RECOVERY_HINT)
+    assert ha.lock_path_for(runtime).read_bytes() == payload

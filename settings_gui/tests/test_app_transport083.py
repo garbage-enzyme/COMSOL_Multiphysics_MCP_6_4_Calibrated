@@ -532,6 +532,25 @@ def _scenario_admission_dialog_recovers() -> None:
                 "Verified active host: none"
             )
             assert store.saved == [], "a recovery writes no settings"
+            # A kept worker record with a verified cleanup names its own end.
+            observations["now"] = transport_module.HostObservation(
+                admission={
+                    **stale_admission,
+                    "cleanup": {"state": "verified", "evidence": {"launch_phase": "worker"}},
+                }
+            )
+            app._refresh_transport_status()
+            assert str(app._admission_label.cget("text")) == controller.text(
+                "A previous {mode} host (PID {pid}) left its record. {detail}"
+            ).format(
+                mode="shim",
+                pid=4242,
+                detail=controller.text(
+                    "That host started a worker, which ended with it, so the "
+                    "next start recovers the record on its own."
+                ),
+            )
+            observations["now"] = transport_module.HostObservation()
             dialog.close()
             assert app.admission_dialog is None
         finally:

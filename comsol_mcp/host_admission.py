@@ -896,11 +896,16 @@ def verify_stale_cleanup(
     builds wrote those), as is a Windows record whose job name no longer
     opens.
 
-    One record is recovered without an operator past a lost containment: a
-    shim host that recorded the ``discovery`` phase started no worker. The
-    host is dead, Windows closed its job with the last handle, and the most
-    it can have left is a direct child. The inventory check below finds any
-    live one, and the evidence says that the membership was not read.
+    Two records are recovered without an operator past a lost containment,
+    both of a shim host (caller decision 2026-12-01, option A): one that
+    recorded the ``discovery`` phase started no worker, and one that recorded
+    the ``worker`` phase held the only handle of a kill-on-close job that
+    held every process it started. The host is dead, Windows closed its job
+    with the last handle, and the most it can have left is a direct child.
+    The inventory check below finds any live one, every recorded process must
+    be gone, and the evidence says that the membership was not read and what
+    the recovery rests on. A record without a phase, and a Python host, keep
+    the operator flow.
 
     ``for_explicit_recovery`` (after independent operator confirmation)
     proceeds past exactly those two gaps, and only after checking every
@@ -970,7 +975,9 @@ def verify_stale_cleanup(
     containment = lock.get("containment")
     has_containment = isinstance(containment, dict) and bool(containment.get("kind"))
     phase = launch_phase(lock)
+    shim_host = isinstance(lock.get("shim"), dict)
     discovery_only = phase == LAUNCH_DISCOVERY
+    worker_session = phase == LAUNCH_WORKER and shim_host
     if not has_containment and not for_explicit_recovery:
         # Caller decision 2026-11-10: identical on every platform. Missing
         # evidence, not a finding: the owned-process checks above have
@@ -998,9 +1005,9 @@ def verify_stale_cleanup(
             members = containment_members(containment)
         except ContainmentNameLost as exc:
             # The expected state after a crash: the host held the only handle.
-            # A discovery-only host recorded that it started no worker, so
-            # the inventory check below is enough for it.
-            if not for_explicit_recovery and not discovery_only:
+            # A shim record that names its phase carries what matters, so the
+            # inventory check below is enough for it.
+            if not for_explicit_recovery and not (discovery_only or worker_session):
                 raise HostAdmissionError(
                     "admission_state_uncertain",
                     f"the previous host's containment cannot be read: {exc}; "
@@ -1086,20 +1093,42 @@ def verify_stale_cleanup(
     if unavailable is not None:
         # Say what the machine did not verify, and do not infer listener
         # absence from an incomplete descendant list. Explicit recovery
-        # rests on the operator confirmation; a discovery-only host rests
-        # on its own record that it started no worker.
+        # rests on the operator confirmation; a shim record that names its
+        # phase rests on what the host recorded.
         evidence["descendants"]["unavailable"] = unavailable
         evidence["descendants"]["not_machine_verified"] = unattributable
         evidence["listeners"] = {
             "method": "not_machine_verified",
             "note": (
-                "the membership of the host containment was not read; the host "
+                "the membership of the host containment was not read; the host was a "
+                "shim that recorded its worker, every process it started was in its "
+                "kill-on-close job, the worker is gone, and no live child of the host "
+                "or of the worker remains"
+                if worker_session
+                else "the membership of the host containment was not read; the host "
                 "recorded that it started no worker, and no live child of it remains"
                 if discovery_only
                 else "the descendant evidence is incomplete, so listener absence is not "
                 "machine-verified; it rests on the operator confirmation"
             ),
         }
+        if discovery_only or worker_session:
+            # Caller decision 2026-12-01 (option A): the record and the
+            # inventory stand in for the membership that died with the host.
+            evidence["basis"] = "launch_phase_contract"
+            evidence["contract"] = {
+                "decision": "caller decision 2026-12-01, option A",
+                "kill_on_close_job": (
+                    "the shim held the only handle, and every process it started was "
+                    "in the job unless it broke away as a recorded independent owner"
+                ),
+                "verified": [
+                    "the host is dead",
+                    "no recorded owned process is alive",
+                    "no live child of the host or of a recorded process remains",
+                    "the solver lease is clear",
+                ],
+            }
     return evidence
 
 

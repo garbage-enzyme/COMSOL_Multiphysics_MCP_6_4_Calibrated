@@ -469,6 +469,13 @@ Facts and limits:
 - Windows: hard-killing the shim terminates the whole worker tree (Job
   Object). Linux relies on the graceful stdin-close path. Parent death
   alone is not a containment claim there.
+- The admission record names what the launcher started: no worker, or a
+  worker. A later start recovers the record of either session on its own
+  when the launcher is gone, every process the record names is gone, and no
+  child of the launcher remains. The evidence of that recovery says that the
+  job membership was not read and names the job contract it rests on. A
+  record written before the record named this, and a record of the Python
+  server, keep the operator flow.
 - Linux runtime filesystem requirement: admission and ownership locks
   and runtime recovery state must live on the verified native
   filesystem lane (ext4). Both entry paths — the Python server and the

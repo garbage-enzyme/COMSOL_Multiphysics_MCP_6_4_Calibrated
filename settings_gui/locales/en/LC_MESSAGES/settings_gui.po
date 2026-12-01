@@ -845,6 +845,12 @@ msgstr "Recovered. The record is archived as {name}."
 msgid "The record was not recovered: {reason}"
 msgstr "The record was not recovered: {reason}"
 
+msgid "That host answered discovery only."
+msgstr "That host answered discovery only."
+
+msgid "That host started a worker, which ended with it, so the next start recovers the record on its own."
+msgstr "That host started a worker, which ended with it, so the next start recovers the record on its own."
+
 msgid "Application launcher"
 msgstr "Application launcher"
 
