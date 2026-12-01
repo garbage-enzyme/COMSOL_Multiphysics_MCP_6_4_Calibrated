@@ -764,6 +764,87 @@ msgstr ""
 msgid "Nothing was restored."
 msgstr ""
 
+msgid "Check and recover…"
+msgstr ""
+
+msgid "That host answered discovery only, so the next start recovers the record on its own."
+msgstr ""
+
+msgid "That host started a worker."
+msgstr ""
+
+msgid "That host was the server."
+msgstr ""
+
+msgid "That host may have started a server."
+msgstr ""
+
+msgid "A previous {mode} host (PID {pid}) left its record. {detail}"
+msgstr ""
+
+msgid "Check and recover"
+msgstr ""
+
+msgid "answered discovery only; no worker was started"
+msgstr ""
+
+msgid "started a worker"
+msgstr ""
+
+msgid "was the server"
+msgstr ""
+
+msgid "No record is kept."
+msgstr ""
+
+msgid "The previous host is running or cannot be verified. Close its client normally."
+msgstr ""
+
+msgid "That host {phase}."
+msgstr ""
+
+msgid "What the machine found"
+msgstr ""
+
+msgid "Nothing of the previous host remains. The next start recovers the record on its own."
+msgstr ""
+
+msgid "The record could not be proven clean: {reason}"
+msgstr ""
+
+msgid "Recovery is refused: {reason}"
+msgstr ""
+
+msgid "Processes still attributable to the previous host:"
+msgstr ""
+
+msgid "Stop these first. Nothing is stopped for you."
+msgstr ""
+
+msgid "The machine could not read the containment of the previous host. Your confirmation covers only that."
+msgstr ""
+
+msgid "{count} process(es) are still attributed to the previous host."
+msgstr ""
+
+msgid "The record can be recovered now."
+msgstr ""
+
+msgid "The next start recovers the record on its own."
+msgstr ""
+
+msgid "Recover now"
+msgstr ""
+
+msgid "Confirm that nothing from the previous host (PID {pid}) is still running. Its record is archived, then removed. Nothing is stopped."
+msgstr ""
+
+msgid "Recovered. The record is archived as {name}."
+msgstr ""
+
+msgid "The record was not recovered: {reason}"
+msgstr ""
+
 msgid "Application launcher"
 msgstr ""
 

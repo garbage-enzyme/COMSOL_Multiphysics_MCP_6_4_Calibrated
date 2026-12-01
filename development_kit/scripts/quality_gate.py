@@ -61,6 +61,7 @@ LINT_TARGETS = (
     "comsol_mcp/release_source.py",
     "settings_gui/client_config.py",
     "settings_gui/client_dialog.py",
+    "settings_gui/admission_dialog.py",
     "settings_gui/tests/test_client_config.py",
     "settings_gui/tests/test_transport_release.py",
     "settings_gui/tests/test_app_transport083.py",

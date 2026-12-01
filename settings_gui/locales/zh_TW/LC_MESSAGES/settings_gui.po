@@ -764,6 +764,87 @@ msgstr "已還原備份：{clients}。"
 msgid "Nothing was restored."
 msgstr "未還原任何內容。"
 
+msgid "Check and recover…"
+msgstr "檢查並還原…"
+
+msgid "That host answered discovery only, so the next start recovers the record on its own."
+msgstr "該主機只應答過發現請求，下次啟動會自行還原這條記錄。"
+
+msgid "That host started a worker."
+msgstr "該主機啟動過 worker。"
+
+msgid "That host was the server."
+msgstr "該主機就是伺服器。"
+
+msgid "That host may have started a server."
+msgstr "該主機可能啟動過伺服器。"
+
+msgid "A previous {mode} host (PID {pid}) left its record. {detail}"
+msgstr "上一個 {mode} 主機（PID {pid}）留下了記錄。{detail}"
+
+msgid "Check and recover"
+msgstr "檢查並還原"
+
+msgid "answered discovery only; no worker was started"
+msgstr "只應答過發現請求；沒有啟動 worker"
+
+msgid "started a worker"
+msgstr "啟動過 worker"
+
+msgid "was the server"
+msgstr "就是伺服器"
+
+msgid "No record is kept."
+msgstr "沒有留下記錄。"
+
+msgid "The previous host is running or cannot be verified. Close its client normally."
+msgstr "上一個主機仍在執行或無法核實。請正常關閉它的用戶端。"
+
+msgid "That host {phase}."
+msgstr "該主機{phase}。"
+
+msgid "What the machine found"
+msgstr "機器核實到的結果"
+
+msgid "Nothing of the previous host remains. The next start recovers the record on its own."
+msgstr "上一個主機沒有留下任何處理程序。下次啟動會自行還原這條記錄。"
+
+msgid "The record could not be proven clean: {reason}"
+msgstr "無法證明這條記錄已經清理乾淨：{reason}"
+
+msgid "Recovery is refused: {reason}"
+msgstr "還原被拒絕：{reason}"
+
+msgid "Processes still attributable to the previous host:"
+msgstr "仍可歸屬到上一個主機的處理程序："
+
+msgid "Stop these first. Nothing is stopped for you."
+msgstr "請先結束這些處理程序。本視窗不會替你結束任何處理程序。"
+
+msgid "The machine could not read the containment of the previous host. Your confirmation covers only that."
+msgstr "機器無法讀取上一個主機的遏止範圍。你的確認只涵蓋這一項。"
+
+msgid "{count} process(es) are still attributed to the previous host."
+msgstr "仍有 {count} 個處理程序可歸屬到上一個主機。"
+
+msgid "The record can be recovered now."
+msgstr "現在可以還原這條記錄。"
+
+msgid "The next start recovers the record on its own."
+msgstr "下次啟動會自行還原這條記錄。"
+
+msgid "Recover now"
+msgstr "立即還原"
+
+msgid "Confirm that nothing from the previous host (PID {pid}) is still running. Its record is archived, then removed. Nothing is stopped."
+msgstr "請確認上一個主機（PID {pid}）沒有任何處理程序仍在執行。它的記錄會先歸檔，再被移除。本視窗不會結束任何處理程序。"
+
+msgid "Recovered. The record is archived as {name}."
+msgstr "已還原。記錄已歸檔為 {name}。"
+
+msgid "The record was not recovered: {reason}"
+msgstr "記錄未被還原：{reason}"
+
 msgid "Application launcher"
 msgstr "應用程式啟動器"
 

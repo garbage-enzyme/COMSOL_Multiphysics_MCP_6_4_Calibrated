@@ -764,6 +764,87 @@ msgstr "已恢复备份：{clients}。"
 msgid "Nothing was restored."
 msgstr "未恢复任何内容。"
 
+msgid "Check and recover…"
+msgstr "检查并恢复…"
+
+msgid "That host answered discovery only, so the next start recovers the record on its own."
+msgstr "该主机只应答过发现请求，下次启动会自行恢复这条记录。"
+
+msgid "That host started a worker."
+msgstr "该主机启动过 worker。"
+
+msgid "That host was the server."
+msgstr "该主机就是服务器。"
+
+msgid "That host may have started a server."
+msgstr "该主机可能启动过服务器。"
+
+msgid "A previous {mode} host (PID {pid}) left its record. {detail}"
+msgstr "上一个 {mode} 主机（PID {pid}）留下了记录。{detail}"
+
+msgid "Check and recover"
+msgstr "检查并恢复"
+
+msgid "answered discovery only; no worker was started"
+msgstr "只应答过发现请求；没有启动 worker"
+
+msgid "started a worker"
+msgstr "启动过 worker"
+
+msgid "was the server"
+msgstr "就是服务器"
+
+msgid "No record is kept."
+msgstr "没有留下记录。"
+
+msgid "The previous host is running or cannot be verified. Close its client normally."
+msgstr "上一个主机仍在运行或无法核实。请正常关闭它的客户端。"
+
+msgid "That host {phase}."
+msgstr "该主机{phase}。"
+
+msgid "What the machine found"
+msgstr "机器核实到的结果"
+
+msgid "Nothing of the previous host remains. The next start recovers the record on its own."
+msgstr "上一个主机没有留下任何进程。下次启动会自行恢复这条记录。"
+
+msgid "The record could not be proven clean: {reason}"
+msgstr "无法证明这条记录已经清理干净：{reason}"
+
+msgid "Recovery is refused: {reason}"
+msgstr "恢复被拒绝：{reason}"
+
+msgid "Processes still attributable to the previous host:"
+msgstr "仍可归属到上一个主机的进程："
+
+msgid "Stop these first. Nothing is stopped for you."
+msgstr "请先结束这些进程。本窗口不会替你结束任何进程。"
+
+msgid "The machine could not read the containment of the previous host. Your confirmation covers only that."
+msgstr "机器无法读取上一个主机的遏制范围。你的确认只覆盖这一项。"
+
+msgid "{count} process(es) are still attributed to the previous host."
+msgstr "仍有 {count} 个进程可归属到上一个主机。"
+
+msgid "The record can be recovered now."
+msgstr "现在可以恢复这条记录。"
+
+msgid "The next start recovers the record on its own."
+msgstr "下次启动会自行恢复这条记录。"
+
+msgid "Recover now"
+msgstr "立即恢复"
+
+msgid "Confirm that nothing from the previous host (PID {pid}) is still running. Its record is archived, then removed. Nothing is stopped."
+msgstr "请确认上一个主机（PID {pid}）没有任何进程仍在运行。它的记录会先归档，再被移除。本窗口不会结束任何进程。"
+
+msgid "Recovered. The record is archived as {name}."
+msgstr "已恢复。记录已归档为 {name}。"
+
+msgid "The record was not recovered: {reason}"
+msgstr "记录未被恢复：{reason}"
+
 msgid "Application launcher"
 msgstr "应用启动器"
 

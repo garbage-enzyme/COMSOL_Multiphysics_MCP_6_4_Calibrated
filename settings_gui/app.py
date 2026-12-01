@@ -341,6 +341,7 @@ class SettingsApplication:
         self.fixed_link_buttons: list[ttk.Button] = []
         self.index_dialog: ManualIndexProgressDialog | None = None
         self.client_dialog: Any | None = None
+        self.admission_dialog: Any | None = None
         # Raised whenever the widgets are built again, so a result that
         # arrives from an earlier build is dropped.
         self._build_generation = 0
@@ -1031,6 +1032,18 @@ class SettingsApplication:
         self._transport_mode_label.pack(anchor="w")
         self._transport_active_label = ttk.Label(status_frame, text="")
         self._transport_active_label.pack(anchor="w")
+        # A kept record of a previous host, and the way to diagnose it here.
+        admission_row = ttk.Frame(status_frame)
+        admission_row.pack(fill="x")
+        self._admission_label = ttk.Label(admission_row, text="", wraplength=470, justify="left")
+        self._admission_label.pack(side="left", fill="x", expand=True)
+        self._admission_button = ttk.Button(
+            admission_row,
+            text=_("Check and recover…"),
+            command=lambda: self._open_admission_dialog(),
+            state="disabled",
+        )
+        self._admission_button.pack(side="left", padx=(8, 0))
         manifest_row = ttk.Frame(status_frame)
         manifest_row.pack(fill="x")
         self._manifest_label = ttk.Label(manifest_row, text="", wraplength=480, justify="left")
@@ -1128,7 +1141,34 @@ class SettingsApplication:
                 active = _("Verified active hosts: {parts}").format(parts=parts)
                 color = "#b00"
             self._transport_active_label.config(text=active, foreground=color)
+            # A stale record names its host. The phase says what the host
+            # started, and that decides what the next start does with it.
+            admission = observation.admission
+            stale = admission.get("state") == "stale"
+            if stale:
+                sentences = {
+                    "discovery": _(
+                        "That host answered discovery only, so the next start "
+                        "recovers the record on its own."
+                    ),
+                    "worker": _("That host started a worker."),
+                    "server": _("That host was the server."),
+                }
+                detail = sentences.get(str(admission.get("launch_phase")))
+                if detail is None:
+                    detail = _("That host may have started a server.")
+                kept = _("A previous {mode} host (PID {pid}) left its record. {detail}").format(
+                    mode=admission.get("transport_mode"),
+                    pid=admission.get("pid"),
+                    detail=detail,
+                )
+                kept_color = "#7a3d00"
+            else:
+                kept, kept_color = "", "#555555"
+            self._admission_label.config(text=kept, foreground=kept_color)
+            self._admission_button.config(state="normal" if stale else "disabled")
 
+        self._refresh_transport_status = _refresh_status
         _refresh_status()
         _refresh_manifest_state()
 
@@ -1257,6 +1297,24 @@ class SettingsApplication:
             text=_("Update client configurations…"),
             command=self._open_client_dialog,
         ).pack(anchor="w")
+
+    def _open_admission_dialog(self) -> None:
+        """Open the window that diagnoses a kept admission record."""
+        from . import transport as transport_checking
+        from .admission_dialog import AdmissionDialog
+
+        if self.admission_dialog is not None:
+            return
+        runtime_dir = transport_checking.configured_runtime_dir(self.controller.model.document)
+        if runtime_dir is None:
+            return
+        self.admission_dialog = AdmissionDialog(
+            self.root,
+            self.controller,
+            runtime_dir=runtime_dir,
+            on_change=lambda: self._refresh_transport_status(),
+            on_close=lambda: setattr(self, "admission_dialog", None),
+        )
 
     def _use_current_interpreter(self) -> None:
         """Record the interpreter this window runs on as the server interpreter."""
@@ -1446,6 +1504,10 @@ class SettingsApplication:
             self.client_dialog.on_close = None
             self.client_dialog.close()
             self.client_dialog = None
+        if self.admission_dialog is not None:
+            self.admission_dialog.on_close = None
+            self.admission_dialog.close()
+            self.admission_dialog = None
         if self._conflict_after_id is not None:
             try:
                 self.root.after_cancel(self._conflict_after_id)

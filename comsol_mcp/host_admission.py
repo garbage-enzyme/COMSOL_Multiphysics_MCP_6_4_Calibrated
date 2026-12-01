@@ -1532,7 +1532,7 @@ def recovery_preview(runtime_dir: str | Path) -> dict[str, Any]:
         "reason": view.get("reason"),
         "path": str(path),
         "record_sha256": digest,
-        "previous_host": {key: view.get(key) for key in ("pid", "transport_mode")},
+        "previous_host": {key: view.get(key) for key in ("pid", "transport_mode", "launch_phase")},
         "cleanup": view.get("cleanup"),
         "recovery_command": (
             f'python -m comsol_mcp.host_admission --recover "{runtime}" {digest} '

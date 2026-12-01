@@ -764,6 +764,87 @@ msgstr "Restored the backup of: {clients}."
 msgid "Nothing was restored."
 msgstr "Nothing was restored."
 
+msgid "Check and recover…"
+msgstr "Check and recover…"
+
+msgid "That host answered discovery only, so the next start recovers the record on its own."
+msgstr "That host answered discovery only, so the next start recovers the record on its own."
+
+msgid "That host started a worker."
+msgstr "That host started a worker."
+
+msgid "That host was the server."
+msgstr "That host was the server."
+
+msgid "That host may have started a server."
+msgstr "That host may have started a server."
+
+msgid "A previous {mode} host (PID {pid}) left its record. {detail}"
+msgstr "A previous {mode} host (PID {pid}) left its record. {detail}"
+
+msgid "Check and recover"
+msgstr "Check and recover"
+
+msgid "answered discovery only; no worker was started"
+msgstr "answered discovery only; no worker was started"
+
+msgid "started a worker"
+msgstr "started a worker"
+
+msgid "was the server"
+msgstr "was the server"
+
+msgid "No record is kept."
+msgstr "No record is kept."
+
+msgid "The previous host is running or cannot be verified. Close its client normally."
+msgstr "The previous host is running or cannot be verified. Close its client normally."
+
+msgid "That host {phase}."
+msgstr "That host {phase}."
+
+msgid "What the machine found"
+msgstr "What the machine found"
+
+msgid "Nothing of the previous host remains. The next start recovers the record on its own."
+msgstr "Nothing of the previous host remains. The next start recovers the record on its own."
+
+msgid "The record could not be proven clean: {reason}"
+msgstr "The record could not be proven clean: {reason}"
+
+msgid "Recovery is refused: {reason}"
+msgstr "Recovery is refused: {reason}"
+
+msgid "Processes still attributable to the previous host:"
+msgstr "Processes still attributable to the previous host:"
+
+msgid "Stop these first. Nothing is stopped for you."
+msgstr "Stop these first. Nothing is stopped for you."
+
+msgid "The machine could not read the containment of the previous host. Your confirmation covers only that."
+msgstr "The machine could not read the containment of the previous host. Your confirmation covers only that."
+
+msgid "{count} process(es) are still attributed to the previous host."
+msgstr "{count} process(es) are still attributed to the previous host."
+
+msgid "The record can be recovered now."
+msgstr "The record can be recovered now."
+
+msgid "The next start recovers the record on its own."
+msgstr "The next start recovers the record on its own."
+
+msgid "Recover now"
+msgstr "Recover now"
+
+msgid "Confirm that nothing from the previous host (PID {pid}) is still running. Its record is archived, then removed. Nothing is stopped."
+msgstr "Confirm that nothing from the previous host (PID {pid}) is still running. Its record is archived, then removed. Nothing is stopped."
+
+msgid "Recovered. The record is archived as {name}."
+msgstr "Recovered. The record is archived as {name}."
+
+msgid "The record was not recovered: {reason}"
+msgstr "The record was not recovered: {reason}"
+
 msgid "Application launcher"
 msgstr "Application launcher"
 

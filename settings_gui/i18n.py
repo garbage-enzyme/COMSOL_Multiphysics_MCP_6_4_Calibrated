@@ -345,6 +345,45 @@ MESSAGE_IDS = (
     "No backup to restore.",
     "Restored the backup of: {clients}.",
     "Nothing was restored.",
+    "Check and recover…",
+    (
+        "That host answered discovery only, so the next start recovers the record on "
+        "its own."
+    ),
+    "That host started a worker.",
+    "That host was the server.",
+    "That host may have started a server.",
+    "A previous {mode} host (PID {pid}) left its record. {detail}",
+    "Check and recover",
+    "answered discovery only; no worker was started",
+    "started a worker",
+    "was the server",
+    "No record is kept.",
+    "The previous host is running or cannot be verified. Close its client normally.",
+    "That host {phase}.",
+    "What the machine found",
+    (
+        "Nothing of the previous host remains. The next start recovers the record on "
+        "its own."
+    ),
+    "The record could not be proven clean: {reason}",
+    "Recovery is refused: {reason}",
+    "Processes still attributable to the previous host:",
+    "Stop these first. Nothing is stopped for you.",
+    (
+        "The machine could not read the containment of the previous host. Your "
+        "confirmation covers only that."
+    ),
+    "{count} process(es) are still attributed to the previous host.",
+    "The record can be recovered now.",
+    "The next start recovers the record on its own.",
+    "Recover now",
+    (
+        "Confirm that nothing from the previous host (PID {pid}) is still running. Its "
+        "record is archived, then removed. Nothing is stopped."
+    ),
+    "Recovered. The record is archived as {name}.",
+    "The record was not recovered: {reason}",
 )
 
 _LAUNCHER_MESSAGES = {

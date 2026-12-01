@@ -387,6 +387,161 @@ def _scenario_client_dialog_applies_and_restores(tmp: Path) -> None:
             delattr(config, name)
 
 
+def _scenario_admission_dialog_recovers() -> None:
+    import settings_gui.transport as transport_module
+    from comsol_mcp import host_admission
+
+    calls = {"recover": 0}
+    preview_ready = {
+        "state": "stale",
+        "reason": "the recorded host exited",
+        "path": "D:/mcp_tests/transport083-runtime/host_admission.lock",
+        "record_sha256": "c" * 64,
+        "previous_host": {"pid": 4242, "transport_mode": "shim", "launch_phase": "worker"},
+        "cleanup": {
+            "state": "unverified",
+            "reason_code": "admission_state_uncertain",
+            "reason": "the previous host's containment cannot be read",
+        },
+        "explicit_recovery": {
+            "state": "ready",
+            "operator_confirmation_covers": [
+                {"evidence": "descendants", "unavailable": "the named job no longer opens"}
+            ],
+        },
+    }
+    preview_refused = {
+        **preview_ready,
+        "explicit_recovery": {
+            "state": "refused",
+            "reason_code": "admission_cleanup_unverified",
+            "reason": "processes started by the previous host are still running: PID 5",
+            "details": {
+                "descendants": [
+                    {"pid": 5, "name": "python.exe", "role": "child", "parent_pid": 4242}
+                ]
+            },
+        },
+    }
+    previews = {"now": preview_refused}
+
+    def recover(runtime_dir, *, record_sha256, confirmed_by):
+        calls["recover"] += 1
+        assert record_sha256 == "c" * 64, "the inspected bytes are named"
+        assert confirmed_by.startswith("Settings ("), confirmed_by
+        return {
+            "outcome": "recovered",
+            "record": {
+                "sha256": record_sha256,
+                "archived_as": "host_admission-20261201T000000Z-cccc.lock",
+            },
+        }
+
+    host_admission.recovery_preview = lambda runtime_dir: previews["now"]
+    host_admission.recover_after_independent_confirmation = recover
+    stale_admission = {
+        "state": "stale",
+        "transport_mode": "shim",
+        "pid": 4242,
+        "launch_phase": "worker",
+        "cleanup": {
+            "state": "unverified",
+            "reason_code": "admission_state_uncertain",
+            "reason": "cannot be read",
+        },
+    }
+    observations = {
+        "now": transport_module.HostObservation(
+            unknowns=["a previous shim host (PID 4242) exited without verified cleanup"],
+            admission=stale_admission,
+        )
+    }
+    module, original = _patched()
+    transport_module.observe_hosts = lambda *_args, **_kwargs: observations["now"]
+    try:
+        root, app, controller, store = _application(_shim_document())
+        try:
+            kept = controller.text(
+                "A previous {mode} host (PID {pid}) left its record. {detail}"
+            ).format(
+                mode="shim",
+                pid=4242,
+                detail=controller.text("That host started a worker."),
+            )
+            assert str(app._admission_label.cget("text")) == kept
+            assert str(app._admission_button.cget("state")) == "normal"
+            _transport_button(app, controller, "Check and recover…").invoke()
+            dialog = app.admission_dialog
+            assert dialog is not None and dialog.window.winfo_exists()
+            view = dialog.view.get("1.0", "end")
+            assert (
+                controller.text("A previous {mode} host (PID {pid}) left its record.").format(
+                    mode="shim", pid=4242
+                )
+                in view
+            )
+            assert (
+                controller.text("That host {phase}.").format(
+                    phase=controller.text("started a worker")
+                )
+                in view
+            )
+            assert (
+                controller.text("Recovery is refused: {reason}").format(
+                    reason="processes started by the previous host are still running: PID 5"
+                )
+                in view
+            )
+            assert controller.text("Processes still attributable to the previous host:") in view
+            assert "PID 5 (python.exe)" in view
+            assert controller.text("Stop these first. Nothing is stopped for you.") in view
+            assert str(dialog.recover_button.cget("state")) == "disabled"
+            assert controller.text(
+                "{count} process(es) are still attributed to the previous host."
+            ).format(count=1) in str(dialog.status.cget("text"))
+            assert calls["recover"] == 0
+
+            # A live child gone: the machine gap remains, and the user covers it.
+            previews["now"] = preview_ready
+            dialog.refresh()
+            assert str(dialog.recover_button.cget("state")) == "normal"
+            assert controller.text(
+                "The machine could not read the containment of the previous host. "
+                "Your confirmation covers only that."
+            ) in dialog.view.get("1.0", "end")
+            assert str(dialog.status.cget("text")) == controller.text(
+                "The record can be recovered now."
+            )
+            controller.dialogs.confirm = lambda **_kwargs: False  # type: ignore[method-assign]
+            dialog.recover()
+            assert calls["recover"] == 0
+            assert str(dialog.status.cget("text")) == controller.text("Nothing was changed.")
+            controller.dialogs.confirm = lambda **_kwargs: True  # type: ignore[method-assign]
+
+            # After the recovery the tab sees a clean domain again.
+            observations["now"] = transport_module.HostObservation()
+            dialog.recover()
+            assert calls["recover"] == 1
+            assert str(dialog.status.cget("text")) == controller.text(
+                "Recovered. The record is archived as {name}."
+            ).format(name="host_admission-20261201T000000Z-cccc.lock")
+            root.update()
+            assert str(app._admission_label.cget("text")) == ""
+            assert str(app._admission_button.cget("state")) == "disabled"
+            assert str(app._transport_active_label.cget("text")) == controller.text(
+                "Verified active host: none"
+            )
+            assert store.saved == [], "a recovery writes no settings"
+            dialog.close()
+            assert app.admission_dialog is None
+        finally:
+            app.close()
+    finally:
+        _restore(module, original)
+        del host_admission.recovery_preview
+        del host_admission.recover_after_independent_confirmation
+
+
 def _run_tk_scenario(name: str, tmp: Path) -> None:
     completed = subprocess.run(  # noqa: S603
         [
@@ -430,12 +585,17 @@ def test_the_client_dialog_applies_and_restores(tmp_path: Path) -> None:
     _run_tk_scenario("client-dialog", tmp_path)
 
 
+def test_the_admission_dialog_recovers_the_kept_record(tmp_path: Path) -> None:
+    _run_tk_scenario("admission-dialog", tmp_path)
+
+
 _SCENARIOS = {
     "release-verified": _scenario_release_verified_then_switch,
     "release-offline": _scenario_release_offline_keeps_the_selection,
     "release-download": _scenario_release_download_fills_the_launcher,
     "manifest-generate": _scenario_manifest_is_generated_on_request,
     "client-dialog": _scenario_client_dialog_applies_and_restores,
+    "admission-dialog": _scenario_admission_dialog_recovers,
 }
 
 

@@ -240,6 +240,49 @@ ZH_CN = {
     "No backup to restore.": "没有可恢复的备份。",
     "Restored the backup of: {clients}.": "已恢复备份：{clients}。",
     "Nothing was restored.": "未恢复任何内容。",
+    "Check and recover…": "检查并恢复…",
+    (
+        "That host answered discovery only, so the next start recovers the record on "
+        "its own."
+    ): "该主机只应答过发现请求，下次启动会自行恢复这条记录。",
+    "That host started a worker.": "该主机启动过 worker。",
+    "That host was the server.": "该主机就是服务器。",
+    "That host may have started a server.": "该主机可能启动过服务器。",
+    "A previous {mode} host (PID {pid}) left its record. {detail}": (
+        "上一个 {mode} 主机（PID {pid}）留下了记录。{detail}"
+    ),
+    "Check and recover": "检查并恢复",
+    "answered discovery only; no worker was started": "只应答过发现请求；没有启动 worker",
+    "started a worker": "启动过 worker",
+    "was the server": "就是服务器",
+    "No record is kept.": "没有留下记录。",
+    "The previous host is running or cannot be verified. Close its client normally.": (
+        "上一个主机仍在运行或无法核实。请正常关闭它的客户端。"
+    ),
+    "That host {phase}.": "该主机{phase}。",
+    "What the machine found": "机器核实到的结果",
+    (
+        "Nothing of the previous host remains. The next start recovers the record on "
+        "its own."
+    ): "上一个主机没有留下任何进程。下次启动会自行恢复这条记录。",
+    "The record could not be proven clean: {reason}": "无法证明这条记录已经清理干净：{reason}",
+    "Recovery is refused: {reason}": "恢复被拒绝：{reason}",
+    "Processes still attributable to the previous host:": "仍可归属到上一个主机的进程：",
+    "Stop these first. Nothing is stopped for you.": "请先结束这些进程。本窗口不会替你结束任何进程。",
+    (
+        "The machine could not read the containment of the previous host. Your "
+        "confirmation covers only that."
+    ): "机器无法读取上一个主机的遏制范围。你的确认只覆盖这一项。",
+    "{count} process(es) are still attributed to the previous host.": "仍有 {count} 个进程可归属到上一个主机。",
+    "The record can be recovered now.": "现在可以恢复这条记录。",
+    "The next start recovers the record on its own.": "下次启动会自行恢复这条记录。",
+    "Recover now": "立即恢复",
+    (
+        "Confirm that nothing from the previous host (PID {pid}) is still running. Its "
+        "record is archived, then removed. Nothing is stopped."
+    ): "请确认上一个主机（PID {pid}）没有任何进程仍在运行。它的记录会先归档，再被移除。本窗口不会结束任何进程。",
+    "Recovered. The record is archived as {name}.": "已恢复。记录已归档为 {name}。",
+    "The record was not recovered: {reason}": "记录未被恢复：{reason}",
     "Enter a valid absolute path or clear this setting.": "请输入有效的绝对路径，或清空此项。",
     "Enter an ASCII-only full path, or leave this setting empty.": "请输入仅含 ASCII 字符的完整路径，或将此项留空。",
     "Enter a valid absolute path.": "请输入有效的绝对路径。",
@@ -530,6 +573,49 @@ ZH_TW = {
     "No backup to restore.": "沒有可還原的備份。",
     "Restored the backup of: {clients}.": "已還原備份：{clients}。",
     "Nothing was restored.": "未還原任何內容。",
+    "Check and recover…": "檢查並還原…",
+    (
+        "That host answered discovery only, so the next start recovers the record on "
+        "its own."
+    ): "該主機只應答過發現請求，下次啟動會自行還原這條記錄。",
+    "That host started a worker.": "該主機啟動過 worker。",
+    "That host was the server.": "該主機就是伺服器。",
+    "That host may have started a server.": "該主機可能啟動過伺服器。",
+    "A previous {mode} host (PID {pid}) left its record. {detail}": (
+        "上一個 {mode} 主機（PID {pid}）留下了記錄。{detail}"
+    ),
+    "Check and recover": "檢查並還原",
+    "answered discovery only; no worker was started": "只應答過發現請求；沒有啟動 worker",
+    "started a worker": "啟動過 worker",
+    "was the server": "就是伺服器",
+    "No record is kept.": "沒有留下記錄。",
+    "The previous host is running or cannot be verified. Close its client normally.": (
+        "上一個主機仍在執行或無法核實。請正常關閉它的用戶端。"
+    ),
+    "That host {phase}.": "該主機{phase}。",
+    "What the machine found": "機器核實到的結果",
+    (
+        "Nothing of the previous host remains. The next start recovers the record on "
+        "its own."
+    ): "上一個主機沒有留下任何處理程序。下次啟動會自行還原這條記錄。",
+    "The record could not be proven clean: {reason}": "無法證明這條記錄已經清理乾淨：{reason}",
+    "Recovery is refused: {reason}": "還原被拒絕：{reason}",
+    "Processes still attributable to the previous host:": "仍可歸屬到上一個主機的處理程序：",
+    "Stop these first. Nothing is stopped for you.": "請先結束這些處理程序。本視窗不會替你結束任何處理程序。",
+    (
+        "The machine could not read the containment of the previous host. Your "
+        "confirmation covers only that."
+    ): "機器無法讀取上一個主機的遏止範圍。你的確認只涵蓋這一項。",
+    "{count} process(es) are still attributed to the previous host.": "仍有 {count} 個處理程序可歸屬到上一個主機。",
+    "The record can be recovered now.": "現在可以還原這條記錄。",
+    "The next start recovers the record on its own.": "下次啟動會自行還原這條記錄。",
+    "Recover now": "立即還原",
+    (
+        "Confirm that nothing from the previous host (PID {pid}) is still running. Its "
+        "record is archived, then removed. Nothing is stopped."
+    ): "請確認上一個主機（PID {pid}）沒有任何處理程序仍在執行。它的記錄會先歸檔，再被移除。本視窗不會結束任何處理程序。",
+    "Recovered. The record is archived as {name}.": "已還原。記錄已歸檔為 {name}。",
+    "The record was not recovered: {reason}": "記錄未被還原：{reason}",
     "Enter a valid absolute path or clear this setting.": "請輸入有效的絕對路徑，或清除此項。",
     "Enter an ASCII-only full path, or leave this setting empty.": "請輸入僅含 ASCII 字元的完整路徑，或將此項留空。",
     "Enter a valid absolute path.": "請輸入有效的絕對路徑。",

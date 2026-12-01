@@ -238,7 +238,11 @@ previous host is still running. `--show` also says whether `--recover` would
 proceed now and lists any process still attributable to the previous host,
 such as a child it started or the console host of a console it opened that
 is still in use; stop those yourself first, because nothing is
-stopped for you. `--recover` archives the record before removing it, refuses
+stopped for you. The `MCP Connection` tab offers the same flow without the
+command line: `Check and recover…` shows the previous host, what it started,
+what the machine verified, and any process still attributed to it. `Recover
+now` archives the record, then removes it, after one confirmation.
+`--recover` archives the record before removing it, refuses
 while anything from the previous host is still visible, and writes a receipt
 that keeps what the machine verified apart from what your confirmation covers.
 
