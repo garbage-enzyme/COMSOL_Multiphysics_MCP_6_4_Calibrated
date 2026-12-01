@@ -607,11 +607,12 @@ fn environment_lookup(name: &str) -> Option<Option<String>> {
     }
 }
 
-/// Where this session's discovery manifest came from. The launcher maintains
-/// a cache only when the environment names no manifest.
+/// Where this session's discovery manifest came from. The launcher writes
+/// only the cache in the runtime directory, never a file the environment
+/// names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ManifestOrigin {
-    /// `COMSOL_MCP_DISCOVERY_MANIFEST`: read-only, stale refuses startup.
+    /// `COMSOL_MCP_DISCOVERY_MANIFEST`: used only while it is fresh.
     Explicit,
     /// `<runtime directory>/shim-discovery.json`: regenerated when stale.
     Cache,
@@ -1479,17 +1480,6 @@ fn run() -> i32 {
     }
 
     let (out, writer_thread) = OutSink::spawn();
-    let manifest_option = std::env::var(ENV_MANIFEST).ok();
-    let explicit_manifest = match manifest_option.as_deref() {
-        None => None,
-        Some(path) => match Manifest::load(path) {
-            Ok(manifest) => Some(manifest),
-            Err(problem) => {
-                return refusing!("{problem}");
-            }
-        },
-    };
-
     // 0.8.2 §10 startup gate, fail closed: the settings snapshot is read,
     // hashed and validated; the configured binary identity is bound to this
     // running image (path, SHA-256, version, platform). Every failure path
@@ -1501,17 +1491,58 @@ fn run() -> i32 {
         }
     };
     // An explicit discovery manifest is bound to the exact settings bytes it
-    // was generated under; changed settings refuse it (no stale discovery).
-    if let Some(loaded) = explicit_manifest.as_ref()
-        && loaded.settings_sha256.as_deref() != Some(startup.settings_sha256.as_str())
+    // was generated under. The launcher never writes a file the environment
+    // names. A stale or damaged one is left as it is, the launcher says so on
+    // stderr, and answers discovery from the cache in the runtime directory,
+    // generated there when the settings name an interpreter, as if no
+    // manifest was named. Only a launcher that could answer nothing refuses.
+    let mut explicit_manifest: Option<Manifest> = None;
+    let mut unusable_manifest: Option<String> = None;
+    if let Some(path) = std::env::var_os(ENV_MANIFEST)
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+        .as_deref()
     {
-        return refusing!(
-            "[manifest_stale] the discovery manifest was \
-             generated under different settings (manifest {:?}, current {}). Regenerate it \
-             in the MCP Connection tab of Settings, or with: python -m \
-             comsol_mcp.discovery_manifest generate --output <path>",
-            loaded.settings_sha256,
-            startup.settings_sha256
+        match Manifest::load(&path.to_string_lossy()) {
+            Ok(manifest)
+                if manifest.settings_sha256.as_deref()
+                    == Some(startup.settings_sha256.as_str()) =>
+            {
+                explicit_manifest = Some(manifest);
+            }
+            Ok(manifest) => {
+                unusable_manifest = Some(format!(
+                    "[manifest_stale] the discovery manifest {} was generated under other \
+                     settings (manifest {:?}, current {}); it was not used",
+                    path.display(),
+                    manifest.settings_sha256,
+                    startup.settings_sha256
+                ));
+            }
+            Err(problem) => {
+                unusable_manifest = Some(format!(
+                    "the discovery manifest {} cannot be used: {problem}; it was not used",
+                    path.display()
+                ));
+            }
+        }
+    }
+    if let Some(note) = unusable_manifest.as_deref() {
+        diag::trace(
+            "manifest_explicit",
+            &[("state", "stale_not_used".to_owned())],
+        );
+        let worker_command = std::env::var(ENV_CHILD).is_ok_and(|spec| !spec.trim().is_empty());
+        if startup.python_executable.is_none() && !worker_command {
+            return refusing!(
+                "{note}. Set the Python interpreter in the MCP Connection tab of Settings, \
+                 or regenerate it with: python -m comsol_mcp.discovery_manifest generate \
+                 --output <path>"
+            );
+        }
+        eprintln!(
+            "comsol-mcp-shim: {note}. Discovery comes from the runtime directory or \
+             from the Python server for this session"
         );
     }
 

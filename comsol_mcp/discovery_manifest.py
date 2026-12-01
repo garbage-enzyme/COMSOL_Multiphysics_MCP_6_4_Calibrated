@@ -335,8 +335,16 @@ def manifest_bytes(manifest: Mapping[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
-def build_manifest() -> dict[str, Any]:
-    """Generate the manifest for this process's startup configuration."""
+def build_manifest(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Generate the manifest for this process's startup configuration.
+
+    ``environ`` is the environment the server starts in. It defaults to the
+    environment of this process at entry, before any server module loads the
+    settings: loading the settings exports variables such as ``JDK_HOME``
+    into the process, and a manifest bound to those differs from what a
+    launcher sees at the next start.
+    """
+    startup_environment = dict(os.environ) if environ is None else dict(environ)
     import anyio
     from mcp_types.version import (
         HANDSHAKE_PROTOCOL_VERSIONS,
@@ -384,7 +392,7 @@ def build_manifest() -> dict[str, Any]:
         if row["method"] == "tools/list"
         for tool in json.loads(row["text"])["tools"]
     ]
-    selection = current_selection()
+    selection = current_selection(startup_environment)
     served_paged = any(
         (json.loads(row["text"]).get("_meta") or {}).get("adapter")
         == "comsol_mcp.tools_list_pagination"
@@ -401,7 +409,7 @@ def build_manifest() -> dict[str, Any]:
     manifest: dict[str, Any] = {
         "schema_name": MANIFEST_SCHEMA_NAME,
         "schema_version": MANIFEST_SCHEMA_VERSION,
-        "binding": current_binding(),
+        "binding": current_binding(startup_environment),
         "selection": selection,
         "wire": {
             "envelope": '{"jsonrpc":"2.0","id":<request id JSON>,"result":<result bytes>}',

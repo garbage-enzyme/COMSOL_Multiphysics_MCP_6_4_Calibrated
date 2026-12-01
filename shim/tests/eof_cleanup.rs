@@ -36,8 +36,9 @@
 //! interpreter, hits it on the next start, and regenerates it after the
 //! settings change; it starts the worker under that interpreter when no
 //! worker binding is set; and it drops a cache whose recorded bytes the
-//! worker's own bring-up reply contradicts. An explicit manifest keeps its
-//! contract: one generated under other settings refuses.
+//! worker's own bring-up reply contradicts. An explicit manifest is never
+//! written: a stale one is left as it is, and discovery comes from the
+//! cache in the runtime directory or from the worker.
 //!
 //! Launch phase controls (0.8.3): a session records what it started. After
 //! the client ends it hard, the next start recovers the record on its own,
@@ -111,8 +112,16 @@ fn main() {
             a_disagreeing_manifest_is_dropped_for_the_rest_of_the_session,
         ),
         (
-            "an_explicit_stale_manifest_still_refuses",
-            an_explicit_stale_manifest_still_refuses,
+            "a_stale_explicit_manifest_is_left_alone_and_the_cache_answers",
+            a_stale_explicit_manifest_is_left_alone_and_the_cache_answers,
+        ),
+        (
+            "a_stale_explicit_manifest_with_nothing_to_answer_refuses",
+            a_stale_explicit_manifest_with_nothing_to_answer_refuses,
+        ),
+        (
+            "a_legacy_client_with_a_stale_manifest_serves_through_its_worker",
+            a_legacy_client_with_a_stale_manifest_serves_through_its_worker,
         ),
         (
             "watchdog_closes_when_the_reported_interpreter_dies",
@@ -1898,10 +1907,12 @@ fn a_disagreeing_manifest_is_dropped_for_the_rest_of_the_session() -> Result<(),
     )
 }
 
-/// An explicit manifest keeps its contract: one generated under other
-/// settings refuses the start.
-fn an_explicit_stale_manifest_still_refuses() -> Result<(), String> {
-    let home = case_dir("shim-explicit-stale");
+/// An explicit manifest is bound to the settings bytes it was generated
+/// under. The launcher never writes it. With a configured interpreter the
+/// launcher answers discovery from the cache in the runtime directory, so a
+/// client that names a stale file is served after the settings change.
+fn a_stale_explicit_manifest_is_left_alone_and_the_cache_answers() -> Result<(), String> {
+    let home = case_dir("shim-explicit");
     let python = stand_in_interpreter();
     let settings = launcher_settings(&home, "shim", Some(&python));
     let settings_path = home.join("settings.json");
@@ -1926,18 +1937,83 @@ fn an_explicit_stale_manifest_still_refuses() -> Result<(), String> {
         status.success() && manifest.is_file(),
         "the stand-in generator did not write the explicit manifest",
     )?;
-
+    let before = std::fs::read(&manifest).expect("read manifest");
     let mut changed = settings.clone();
     changed["_comment"] = json!("changed after the explicit manifest was generated");
-    let (mut session, _) = spawn_launcher(
+    let (mut session, trace) = spawn_launcher(
         &home,
         &changed,
         &[("COMSOL_MCP_DISCOVERY_MANIFEST", &manifest.to_string_lossy())],
     );
+    let reply = initialize(&mut session, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("a stale explicit manifest left the session unserved: {reply}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    expect(
+        std::fs::read(&manifest).expect("read manifest") == before,
+        "the launcher wrote the file the environment names",
+    )?;
+    expect(
+        home.join("runtime").join("shim-discovery.json").is_file(),
+        "the cache in the runtime directory was not generated",
+    )?;
+    let events = trace_events(&trace);
+    expect(
+        events
+            .iter()
+            .any(|(event, facts)| event == "manifest_explicit" && facts == "state=stale_not_used")
+            && events
+                .iter()
+                .any(|(event, facts)| event == "manifest_cache" && facts == "state=regenerated"),
+        &format!("the trace does not show the fallback: {events:?}"),
+    )
+}
+
+/// Without an interpreter and without a worker command nothing could answer
+/// a request. The launcher refuses and names the setting that changes that.
+fn a_stale_explicit_manifest_with_nothing_to_answer_refuses() -> Result<(), String> {
+    let home = case_dir("shim-explicit-none");
+    let settings = launcher_settings(&home, "shim", None);
+    let manifest = home.join("explicit.json");
+    std::fs::write(&manifest, "not a manifest").expect("write manifest");
+    let (mut session, _) = spawn_launcher(
+        &home,
+        &settings,
+        &[("COMSOL_MCP_DISCOVERY_MANIFEST", &manifest.to_string_lossy())],
+    );
     let (code, stderr) = session.finish(Duration::from_secs(15));
     expect(
-        code == 2 && stderr.contains("manifest_stale"),
-        &format!("expected refusal [manifest_stale] with exit 2, got {code}: {stderr}"),
+        code == 2
+            && stderr.contains("cannot be used")
+            && stderr.contains("Set the Python interpreter"),
+        &format!("expected a refusal that names the interpreter, got {code}: {stderr}"),
+    )
+}
+
+/// A client configured before 0.8.3 names a manifest and a worker command
+/// but no interpreter. A stale manifest does not stop it: the worker answers.
+fn a_legacy_client_with_a_stale_manifest_serves_through_its_worker() -> Result<(), String> {
+    let home = case_dir("shim-explicit-legacy");
+    let manifest = home.join("explicit.json");
+    std::fs::write(&manifest, "not a manifest").expect("write manifest");
+    let mut session = spawn_shim_with_env(
+        &home,
+        "echo",
+        &[("COMSOL_MCP_DISCOVERY_MANIFEST", &manifest.to_string_lossy())],
+    );
+    let hello = initialize(&mut session, 1);
+    expect(
+        hello.get("id") == Some(&json!(1)) && hello.get("result").is_some(),
+        &format!("the legacy client was not served: {hello}"),
+    )?;
+    let (code, stderr) = session.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    expect(
+        std::fs::read_to_string(&manifest).expect("read manifest") == "not a manifest",
+        "the launcher wrote the file the environment names",
     )
 }
 

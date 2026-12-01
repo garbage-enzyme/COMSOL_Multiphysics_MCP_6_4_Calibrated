@@ -406,3 +406,40 @@ def test_real_stdio_server_writes_the_manifest_bytes(core_manifest, manifest_set
         finally:
             server.stdin.close()
             server.wait(timeout=30)
+
+
+def test_the_manifest_binds_the_environment_at_entry_not_what_settings_export(
+    manifest_settings, monkeypatch
+):
+    """Loading settings exports their variables into the process, for example
+    JDK_HOME. A manifest bound to those differs from what the launcher sees
+    at its next start, and the launcher would regenerate it at every start."""
+    from comsol_mcp import __version__
+    from comsol_mcp.settings import JDK_HOME_ENV
+
+    document = json.loads(manifest_settings.read_text(encoding="utf-8"))
+    document["java"] = {"java_home": None, "jdk_home": "D:/COMSOL64/Multiphysics/java/win64/jre"}
+    manifest_settings.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.delenv(JDK_HOME_ENV, raising=False)
+    seen: dict[str, object] = {}
+    real_binding = discovery_manifest.current_binding
+
+    def spy(environ=None):
+        seen["explicit"] = environ is not None
+        seen["jdk_home"] = None if environ is None else environ.get(JDK_HOME_ENV)
+        return real_binding(environ)
+
+    monkeypatch.setattr(discovery_manifest, "current_binding", spy)
+    manifest = build_manifest()
+    exported = os.environ.get(JDK_HOME_ENV)
+    assert exported and Path(exported) == Path("D:/COMSOL64/Multiphysics/java/win64/jre"), (
+        "loading the settings exported the variable into this process"
+    )
+    assert seen == {"explicit": True, "jdk_home": None}, seen
+    # The variable is listed, as every bound variable is, and marked absent.
+    assert manifest["binding"]["environment"][JDK_HOME_ENV] == {
+        "present": False,
+        "value": None,
+    }
+    assert manifest["binding"]["package"]["package_version"] == __version__
+    monkeypatch.delenv(JDK_HOME_ENV, raising=False)

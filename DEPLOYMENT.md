@@ -450,9 +450,14 @@ Facts and limits:
 - If the binary does not match the identity in the settings document, the
   shim refuses to start. Remove the shim command and launch the Python
   entry point directly. The ordinary server behavior then stays the same.
-- Discovery manifest: with `COMSOL_MCP_DISCOVERY_MANIFEST` set, the generator
-  must have written the named file under the current settings bytes.
-  Otherwise the shim refuses to start. Without that variable, the shim keeps
+- Discovery manifest: with `COMSOL_MCP_DISCOVERY_MANIFEST` set, the named
+  file is used while it was generated under the current settings bytes. The
+  shim never writes that file. When it is stale or damaged, the shim says so
+  on stderr and answers discovery from the cache in the runtime directory,
+  as if no file was named, so a client that names the file is served after
+  the settings change. The shim refuses only when no interpreter and no
+  worker command is configured, because nothing could answer then. Without
+  that variable, the shim keeps
   `shim-discovery.json` in the runtime directory. The shim generates the file
   with the configured interpreter when the file is missing or damaged, or
   when another package version, other settings bytes, or other bound
