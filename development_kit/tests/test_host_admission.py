@@ -1939,3 +1939,116 @@ class TestRecoveryFilesystemBoundary:
             assert ha.lock_path_for(runtime).read_bytes() == raw
         finally:
             shutil.rmtree(runtime, ignore_errors=True)
+
+
+# --- Launch phase (0.8.3): a discovery-only host needs no operator ----------
+
+_JOB_CHILDLESS_SCRIPT = f"""
+import json, os, psutil, sys
+sys.path.insert(0, {str(REPO_ROOT)!r})
+from comsol_mcp import host_containment
+identity = host_containment.host_containment_id(pid=os.getpid())
+handle = host_containment.adopt_host_containment(identity)
+assert host_containment.containment_members(identity)
+me = psutil.Process()
+print(json.dumps({{
+    "pid": me.pid,
+    "process_create_time": me.create_time(),
+    "cmdline": me.cmdline(),
+    "containment": identity,
+}}), flush=True)
+"""
+
+
+def _dead_host_behind_a_lost_job_without_children() -> dict:
+    """A Windows host that exits holding the only job handle, childless."""
+    parent = subprocess.Popen(  # noqa: S603 - fixed interpreter argv
+        [getattr(sys, "_base_executable", sys.executable), "-c", _JOB_CHILDLESS_SCRIPT],
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=str(REPO_ROOT),
+        creationflags=_NO_WINDOW,
+    )
+    report = json.loads(parent.stdout.readline())
+    parent.wait(timeout=30)
+    _wait_for_exit(report["pid"])
+    # The console host of the dead host outlives it by a moment at most.
+    _wait_until_gone(_console_hosts_of(report["pid"]))
+    return report
+
+
+def test_launch_phase_reads_what_the_host_recorded():
+    assert ha.launch_phase({}) is None
+    assert ha.launch_phase({"launch": None}) is None
+    assert ha.launch_phase({"launch": {}}) is None
+    assert ha.launch_phase({"launch": {"phase": 7}}) is None
+    assert ha.launch_phase({"launch": {"phase": "worker"}}) == "worker"
+    assert ha.launch_phase({"launch": {"phase": "discovery"}}) == "discovery"
+
+
+def test_the_python_host_records_that_it_is_the_server(runtime):
+    claim = ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+    try:
+        assert claim.document["launch"] == {"phase": "server"}
+        assert ha.status(runtime)["launch_phase"] == "server"
+    finally:
+        assert ha.release(claim) is True
+
+
+@windows_parent_links
+def test_a_discovery_only_host_behind_a_lost_job_is_recovered_without_an_operator(
+    runtime,
+):
+    # The host recorded that it started no worker, it is dead, and no child
+    # of it remains. The record is recovered at the next start.
+    report = _dead_host_behind_a_lost_job_without_children()
+    record = _contained_record(report)
+    record["launch"] = {"phase": "discovery"}
+    _write(ha.lock_path_for(runtime), record)
+    claim = ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+    try:
+        cleanup = claim.document["recovered_from"]["cleanup"]
+        assert cleanup["launch_phase"] == "discovery"
+        assert "no longer opens" in cleanup["descendants"]["unavailable"]
+        assert cleanup["listeners"]["method"] == "not_machine_verified"
+        assert "started no worker" in cleanup["listeners"]["note"]
+    finally:
+        assert ha.release(claim) is True
+    assert not (runtime / "admission_recovered").exists(), "no operator record"
+
+
+@windows_parent_links
+def test_a_discovery_only_record_with_a_live_child_is_kept(runtime):
+    # The phase covers the worker the host never started. A child the
+    # inventory still attributes to the host is positive evidence.
+    report = _dead_host_behind_a_lost_job()
+    orphan = psutil.Process(report["orphan"])
+    try:
+        record = _contained_record(report)
+        record["launch"] = {"phase": "discovery"}
+        payload = _write(ha.lock_path_for(runtime), record)
+        with pytest.raises(ha.HostAdmissionError) as error:
+            ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+        assert error.value.reason_code == "admission_cleanup_unverified"
+        assert str(report["orphan"]) in str(error.value)
+        assert ha.lock_path_for(runtime).read_bytes() == payload
+        assert orphan.is_running()
+    finally:
+        orphan.kill()
+
+
+@windows_parent_links
+def test_a_worker_phase_behind_a_lost_job_keeps_the_operator_flow(runtime):
+    report = _dead_host_behind_a_lost_job_without_children()
+    record = _contained_record(report)
+    record["launch"] = {"phase": "worker"}
+    payload = _write(ha.lock_path_for(runtime), record)
+    with pytest.raises(ha.HostAdmissionError) as error:
+        ha.acquire(runtime, transport_mode="python", settings=SETTINGS)
+    assert error.value.reason_code == "admission_state_uncertain"
+    assert str(error.value).endswith(ha.OPERATOR_RECOVERY_HINT)
+    assert ha.lock_path_for(runtime).read_bytes() == payload
+    status = ha.status(runtime, assess_cleanup=True)
+    assert status["state"] == "stale"
+    assert status["launch_phase"] == "worker"
+    assert status["cleanup"]["state"] == "unverified"

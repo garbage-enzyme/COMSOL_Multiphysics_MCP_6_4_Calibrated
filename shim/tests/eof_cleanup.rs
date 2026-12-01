@@ -37,6 +37,11 @@
 //! worker's own bring-up reply contradicts. An explicit manifest keeps its
 //! contract: one generated under other settings refuses.
 //!
+//! Launch phase controls (0.8.3): a session that only used discovery
+//! records that it started no worker. After the client ends that session
+//! hard, the next start recovers the record on its own. A session that
+//! started a worker and was ended hard keeps the operator flow.
+//!
 //! Platform note: on Windows a dead host's registry job dies with its last
 //! handle (WIN-CONTAIN-01), so a kept record stays operator-recoverable and
 //! automatic recovery after host death is a POSIX-session property only;
@@ -140,6 +145,14 @@ fn main() {
         (
             "verified_crash_releases_the_record",
             verified_crash_releases_the_record,
+        ),
+        (
+            "a_discovery_only_session_is_recovered_after_a_hard_kill",
+            a_discovery_only_session_is_recovered_after_a_hard_kill,
+        ),
+        (
+            "a_worker_session_killed_hard_still_needs_the_operator",
+            a_worker_session_killed_hard_still_needs_the_operator,
         ),
     ];
     let mut failed = 0;
@@ -1889,5 +1902,103 @@ fn an_explicit_stale_manifest_still_refuses() -> Result<(), String> {
     expect(
         code == 2 && stderr.contains("manifest_stale"),
         &format!("expected refusal [manifest_stale] with exit 2, got {code}: {stderr}"),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Launch phase controls (0.8.3: the record says whether a worker ever started)
+// ---------------------------------------------------------------------------
+
+/// Read the admission record a running session holds.
+fn live_record(home: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(lock_path(home)).expect("record"))
+        .expect("record is JSON")
+}
+
+fn hard_kill(session: &mut Session) {
+    session
+        .proc
+        .kill()
+        .expect("the client ends the session hard");
+    let _ = session.proc.wait();
+}
+
+/// A discovery-only session never starts a worker. The client ends it hard.
+/// The record stays and says so, and the next start recovers it alone.
+fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), String> {
+    let home = case_dir("discovery-recover");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let (mut first, _) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut first, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("the first session did not answer discovery: {reply}"),
+    )?;
+    hard_kill(&mut first);
+    let kept = live_record(&home);
+    expect(
+        kept["launch"]["phase"] == json!("discovery") && kept["state"] == json!("active"),
+        &format!("the kept record does not say that no worker started: {kept}"),
+    )?;
+
+    let (mut second, trace) = spawn_launcher(&home, &settings, &[]);
+    let reply = initialize(&mut second, 1);
+    expect(
+        reply["result"] == stand_in_initialize_result(),
+        &format!("the next start did not recover the discovery-only record: {reply}"),
+    )?;
+    let record = live_record(&home);
+    let recovered = &record["recovered_from"];
+    expect(
+        recovered["cleanup"]["launch_phase"] == json!("discovery")
+            && recovered["cleanup"]["descendants"]["unavailable"]
+                == json!("the recorded containment cannot be read after the host exited"),
+        &format!("the recovery evidence does not name the phase and the gap: {record}"),
+    )?;
+    // The recovered session is a full one: a tool call starts its worker.
+    let answer = call_stand_in_tool(&mut second, 3);
+    expect(
+        answer["result"]["served_by"] == json!("worker"),
+        &format!("the recovered session did not serve a tool call: {answer}"),
+    )?;
+    let (code, stderr) = second.finish(Duration::from_secs(15));
+    expect(code == 0, &format!("exit {code}: {stderr}"))?;
+    expect(
+        trace_events(&trace)
+            .iter()
+            .any(|(event, facts)| event == "manifest_cache" && facts == "state=hit"),
+        "the recovered session reused the cache",
+    )
+}
+
+/// A session that started a worker and was ended hard keeps the record for
+/// the operator: the worker tree is not proven gone by the record alone.
+fn a_worker_session_killed_hard_still_needs_the_operator() -> Result<(), String> {
+    let home = case_dir("worker-hard-kill");
+    let python = stand_in_interpreter();
+    let settings = launcher_settings(&home, "shim", Some(&python));
+    let (mut first, _) = spawn_launcher(&home, &settings, &[]);
+    let _ = initialize(&mut first, 1);
+    let answer = call_stand_in_tool(&mut first, 3);
+    expect(
+        answer["result"]["served_by"] == json!("worker"),
+        &format!("the first session did not start a worker: {answer}"),
+    )?;
+    hard_kill(&mut first);
+    let kept = live_record(&home);
+    expect(
+        kept["launch"]["phase"] == json!("worker") && kept["state"] == json!("active"),
+        &format!("the kept record does not say that a worker started: {kept}"),
+    )?;
+    let (mut second, _) = spawn_launcher(&home, &settings, &[]);
+    let (code, stderr) = second.finish(Duration::from_secs(15));
+    expect(
+        code == 2 && stderr.contains("admission_state_uncertain"),
+        &format!("expected the operator flow with exit 2, got {code}: {stderr}"),
+    )?;
+    expect(
+        live_record(&home)["launch"]["phase"] == json!("worker"),
+        "the record was kept",
     )
 }

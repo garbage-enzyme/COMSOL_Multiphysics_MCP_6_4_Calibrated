@@ -450,6 +450,11 @@ def document_bytes(document: Mapping[str, Any]) -> bytes:
     return (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
+LAUNCH_DISCOVERY = "discovery"
+LAUNCH_WORKER = "worker"
+LAUNCH_SERVER = "server"
+
+
 def owner_summary(lock: Mapping[str, Any]) -> dict[str, Any]:
     """User-facing identity of a recorded host."""
     return {
@@ -461,6 +466,19 @@ def owner_summary(lock: Mapping[str, Any]) -> dict[str, Any]:
         "owner_settings": lock.get("settings"),
         "owner_acquired_at": lock.get("acquired_at_epoch"),
     }
+
+
+def launch_phase(lock: Mapping[str, Any]) -> str | None:
+    """What the host recorded about starting a server.
+
+    A shim host writes ``discovery`` at admission and ``worker`` before it
+    starts a worker. A Python host writes ``server``. Records written before
+    the phase was recorded have ``None``; a reader treats those as a session
+    that may have started a server.
+    """
+    launch = lock.get("launch")
+    phase = launch.get("phase") if isinstance(launch, Mapping) else None
+    return phase if isinstance(phase, str) else None
 
 
 def _process_inventory() -> list[tuple[int, int | None, float | None, str]]:
@@ -878,6 +896,12 @@ def verify_stale_cleanup(
     builds wrote those), as is a Windows record whose job name no longer
     opens.
 
+    One record is recovered without an operator past a lost containment: a
+    shim host that recorded the ``discovery`` phase started no worker. The
+    host is dead, Windows closed its job with the last handle, and the most
+    it can have left is a direct child. The inventory check below finds any
+    live one, and the evidence says that the membership was not read.
+
     ``for_explicit_recovery`` (after independent operator confirmation)
     proceeds past exactly those two gaps, and only after checking every
     descendant the inventory can still attribute to the host (parent links
@@ -945,6 +969,8 @@ def verify_stale_cleanup(
 
     containment = lock.get("containment")
     has_containment = isinstance(containment, dict) and bool(containment.get("kind"))
+    phase = launch_phase(lock)
+    discovery_only = phase == LAUNCH_DISCOVERY
     if not has_containment and not for_explicit_recovery:
         # Caller decision 2026-11-10: identical on every platform. Missing
         # evidence, not a finding: the owned-process checks above have
@@ -972,7 +998,9 @@ def verify_stale_cleanup(
             members = containment_members(containment)
         except ContainmentNameLost as exc:
             # The expected state after a crash: the host held the only handle.
-            if not for_explicit_recovery:
+            # A discovery-only host recorded that it started no worker, so
+            # the inventory check below is enough for it.
+            if not for_explicit_recovery and not discovery_only:
                 raise HostAdmissionError(
                     "admission_state_uncertain",
                     f"the previous host's containment cannot be read: {exc}; "
@@ -1053,15 +1081,22 @@ def verify_stale_cleanup(
             "note": "no recorded or descendant process is alive, so none can hold a listener",
         },
     }
+    if phase is not None:
+        evidence["launch_phase"] = phase
     if unavailable is not None:
-        # Explicit recovery only: say what the machine did not verify, and
-        # do not infer listener absence from an incomplete descendant list.
+        # Say what the machine did not verify, and do not infer listener
+        # absence from an incomplete descendant list. Explicit recovery
+        # rests on the operator confirmation; a discovery-only host rests
+        # on its own record that it started no worker.
         evidence["descendants"]["unavailable"] = unavailable
         evidence["descendants"]["not_machine_verified"] = unattributable
         evidence["listeners"] = {
             "method": "not_machine_verified",
             "note": (
-                "the descendant evidence is incomplete, so listener absence is not "
+                "the membership of the host containment was not read; the host "
+                "recorded that it started no worker, and no live child of it remains"
+                if discovery_only
+                else "the descendant evidence is incomplete, so listener absence is not "
                 "machine-verified; it rests on the operator confirmation"
             ),
         }
@@ -1166,6 +1201,9 @@ def acquire(
         "containment": containment,
         "shim": None,
         "owned_processes": [],
+        # A Python host is the server from its first moment. A shim host
+        # writes "discovery" here and "worker" before it starts a worker.
+        "launch": {"phase": LAUNCH_SERVER},
         "recovered_from": recovered,
         "acquired_at_epoch": time.time(),
     }
@@ -1247,6 +1285,7 @@ def status(runtime_dir: str | Path, *, assess_cleanup: bool = False) -> dict[str
         "settings": lock.get("settings"),
         "owned_processes": lock.get("owned_processes") or [],
         "acquired_at_epoch": lock.get("acquired_at_epoch"),
+        "launch_phase": launch_phase(lock),
     }
     if state == "stale" and assess_cleanup:
         try:

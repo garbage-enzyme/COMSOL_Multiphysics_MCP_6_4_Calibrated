@@ -1703,6 +1703,23 @@ fn run() -> i32 {
                     continue;
                 }
                 if worker.is_none() {
+                    // The record says that a worker is about to start before
+                    // one does. A later recovery then never mistakes a session
+                    // that started a worker for a discovery-only one.
+                    if let Some(claim) = admission.as_mut()
+                        && let Err(problem) = claim.mark_worker_start()
+                    {
+                        eprintln!(
+                            "comsol-mcp-shim: the worker start cannot be recorded: {problem}"
+                        );
+                        error_reply(
+                            id.as_ref(),
+                            "worker unavailable; reconnect",
+                            &terminator,
+                            &out,
+                        );
+                        continue;
+                    }
                     let bring_up_era = era
                         .clone()
                         .unwrap_or(ClientEra::Handshake(latest_handshake.clone()));

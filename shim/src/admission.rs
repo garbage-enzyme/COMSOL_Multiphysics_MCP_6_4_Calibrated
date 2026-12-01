@@ -1299,6 +1299,13 @@ fn verify_stale_cleanup(lock: &Value, runtime: &Path) -> Result<Value, Refusal> 
     verify_stale_cleanup_inner(lock, runtime, &[])
 }
 
+/// What a shim host recorded about starting a server: ``discovery`` until it
+/// is about to start a worker, ``worker`` from then on. Records written before
+/// the phase was recorded have none.
+fn launch_phase(lock: &Value) -> Option<&str> {
+    lock.pointer("/launch/phase").and_then(Value::as_str)
+}
+
 fn verify_stale_cleanup_inner(
     lock: &Value,
     runtime: &Path,
@@ -1367,29 +1374,86 @@ fn verify_stale_cleanup_inner(
         .and_then(Value::as_object)
         .and_then(|map| map.get("kind"))
         .and_then(Value::as_str);
-    let scope = "kernel membership of the recorded host containment";
+    let discovery_only = launch_phase(lock) == Some("discovery");
+    let mut scope = "kernel membership of the recorded host containment";
+    let mut membership_unread = false;
     if containment_kind.is_some() {
         // Kernel-authoritative membership: every descendant the host kept,
         // at any depth, regardless of parent links.
-        let members = crate::containment::members(containment.expect("the kind was present"))
-            .map_err(|problem| Refusal {
-                code: "admission_state_uncertain",
-                message: containment_unreadable_message(&problem),
-            })?;
-        for pid in members {
-            if ignore_pids.contains(&pid) {
-                continue;
+        match crate::containment::members(containment.expect("the kind was present")) {
+            Ok(members) => {
+                for pid in members {
+                    if ignore_pids.contains(&pid) {
+                        continue;
+                    }
+                    let Some(row) = rows.iter().find(|row| row.pid == pid) else {
+                        // A member the inventory cannot see is still alive.
+                        descendants.push((pid, format!("pid-{pid}"), 0, "member".to_owned()));
+                        continue;
+                    };
+                    let Some(role) = independent_role_by_probe(row, &owners, &rows) else {
+                        descendants.push((row.pid, row.name.clone(), 0, "member".to_owned()));
+                        continue;
+                    };
+                    independent.push(json!({"pid": row.pid, "name": row.name, "role": role}));
+                }
             }
-            let Some(row) = rows.iter().find(|row| row.pid == pid) else {
-                // A member the inventory cannot see is still alive.
-                descendants.push((pid, format!("pid-{pid}"), 0, "member".to_owned()));
-                continue;
-            };
-            let Some(role) = independent_role_by_probe(row, &owners, &rows) else {
-                descendants.push((row.pid, row.name.clone(), 0, "member".to_owned()));
-                continue;
-            };
-            independent.push(json!({"pid": row.pid, "name": row.name, "role": role}));
+            Err(_) if discovery_only && cfg!(windows) => {
+                // The host recorded that it started no worker, and it is
+                // dead. Windows closed its job with the last handle
+                // (WIN-CONTAIN-01), so the membership cannot be read. The
+                // most the host can have left is a direct child. Any live one
+                // is cleanup debt; the evidence says what was not read.
+                membership_unread = true;
+                scope = "the host recorded that it started no worker; no live child of it remains";
+                let holder = procinfo::probe(owner_pid);
+                for row in &rows {
+                    if row.ppid != owner_pid
+                        || row.pid == owner_pid
+                        || ignore_pids.contains(&row.pid)
+                    {
+                        continue;
+                    }
+                    let Probe::Alive(created) = procinfo::probe(row.pid) else {
+                        continue;
+                    };
+                    if created + CREATE_TIME_TOLERANCE_SECONDS < owner_created {
+                        continue; // Born before the host: not its child.
+                    }
+                    if let Probe::Alive(holder_created) = holder
+                        && (holder_created - owner_created).abs() > CREATE_TIME_TOLERANCE_SECONDS
+                        && created + CREATE_TIME_TOLERANCE_SECONDS >= holder_created
+                    {
+                        continue; // A child of the process that now reuses the PID.
+                    }
+                    let name = row.name.to_ascii_lowercase();
+                    if CONSOLE_HOSTS.contains(&name.as_str()) {
+                        descendants.push((
+                            row.pid,
+                            row.name.clone(),
+                            row.ppid,
+                            "console_host_in_use".to_owned(),
+                        ));
+                        continue;
+                    }
+                    match independent_role(row, created, &owners, &rows) {
+                        Some(role) => independent
+                            .push(json!({"pid": row.pid, "name": row.name, "role": role})),
+                        None => descendants.push((
+                            row.pid,
+                            row.name.clone(),
+                            row.ppid,
+                            "child".to_owned(),
+                        )),
+                    }
+                }
+            }
+            Err(problem) => {
+                return refusal(
+                    "admission_state_uncertain",
+                    containment_unreadable_message(&problem),
+                );
+            }
         }
     } else {
         // Caller decision 2026-11-10: identical on every platform. A record
@@ -1400,7 +1464,7 @@ fn verify_stale_cleanup_inner(
         let _ = (&rows, &roots);
         return refusal("admission_state_uncertain", legacy_record_unknown_message());
     }
-    finish_stale_verification(
+    let mut evidence = finish_stale_verification(
         owner_pid,
         owner_created,
         owned_evidence,
@@ -1408,7 +1472,21 @@ fn verify_stale_cleanup_inner(
         descendants,
         runtime,
         scope,
-    )
+    )?;
+    if let Some(phase) = launch_phase(lock) {
+        evidence["launch_phase"] = json!(phase);
+    }
+    if membership_unread {
+        evidence["descendants"]["unavailable"] =
+            json!("the recorded containment cannot be read after the host exited");
+        evidence["descendants"]["not_machine_verified"] =
+            json!("kernel membership of the host containment");
+        evidence["listeners"] = json!({
+            "method": "not_machine_verified",
+            "note": "the membership of the host containment was not read; the host recorded                      that it started no worker, and no live child of it remains",
+        });
+    }
+    Ok(evidence)
 }
 
 fn finish_stale_verification(
@@ -1604,6 +1682,10 @@ pub fn acquire(startup: &Startup, worker_token_sha256: &str) -> Result<Claim, Re
             "worker_token_sha256": worker_token_sha256,
         },
         "owned_processes": [],
+        // What this host started. "discovery" until it is about to start a
+        // worker, "worker" from then on: a later recovery reads the phase
+        // and never has to guess whether a worker ever existed.
+        "launch": {"phase": "discovery"},
         "recovered_from": recovered,
         "acquired_at_epoch": now_epoch(),
     });
@@ -1618,25 +1700,17 @@ pub fn acquire(startup: &Startup, worker_token_sha256: &str) -> Result<Claim, Re
 }
 
 impl Claim {
-    /// Record the contained worker's birth identity for stale recovery.
+    /// Rewrite the record through one exact-bytes replacement.
     ///
     /// Only this host rewrites its own record, and only while the file still
     /// holds the exact bytes it last published.
-    pub fn record_worker(&mut self, pid: u32) -> Result<(), String> {
-        let Probe::Alive(created) = procinfo::probe(pid) else {
-            return Err(format!("worker PID {pid} has no readable birth identity"));
-        };
+    fn rewrite(&mut self, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
         let current = read_bounded(&self.path).map_err(|error| error.to_string())?;
         if current != self.payload {
             return Err("the admission record changed; it was not rewritten".into());
         }
         let mut document = self.document.clone();
-        if let Some(owned) = document
-            .get_mut("owned_processes")
-            .and_then(Value::as_array_mut)
-        {
-            owned.push(json!({"role": "worker", "pid": pid, "process_create_time": created}));
-        }
+        edit(&mut document);
         let payload = document_bytes(&document);
         let temporary = self.path.with_file_name(format!(
             ".{LOCK_FILE}.{}.{}.update",
@@ -1659,6 +1733,35 @@ impl Claim {
         self.payload = payload;
         self.document = document;
         Ok(())
+    }
+
+    /// Mark, before any worker is started, that this host started one.
+    ///
+    /// The record says "discovery" while no worker exists. The phase is
+    /// written first: a host that dies between this call and the spawn is
+    /// read as a host that may have started a worker, never as one that
+    /// surely did not.
+    pub fn mark_worker_start(&mut self) -> Result<(), String> {
+        self.rewrite(|document| {
+            if let Some(Value::String(phase)) = document.pointer_mut("/launch/phase") {
+                *phase = "worker".to_owned();
+            }
+        })
+    }
+
+    /// Record the contained worker's birth identity for stale recovery.
+    pub fn record_worker(&mut self, pid: u32) -> Result<(), String> {
+        let Probe::Alive(created) = procinfo::probe(pid) else {
+            return Err(format!("worker PID {pid} has no readable birth identity"));
+        };
+        self.rewrite(|document| {
+            if let Some(owned) = document
+                .get_mut("owned_processes")
+                .and_then(Value::as_array_mut)
+            {
+                owned.push(json!({"role": "worker", "pid": pid, "process_create_time": created}));
+            }
+        })
     }
 
     /// Remove only the exact record this host published.
@@ -2090,5 +2193,67 @@ mod tests {
         assert_eq!(first.len(), 64);
         assert!(first.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(first, worker_token());
+    }
+
+    #[test]
+    fn a_record_without_a_phase_has_none() {
+        let lock = record(4242, 1.0);
+        assert_eq!(launch_phase(&lock), None);
+    }
+
+    #[test]
+    fn the_phase_is_written_before_any_worker_is_recorded() {
+        let directory = scratch("launch-phase");
+        let path = directory.join(LOCK_FILE);
+        let mut document = record(std::process::id(), procinfo::own_create_time().unwrap());
+        document["launch"] = json!({"phase": "discovery"});
+        let payload = document_bytes(&document);
+        publish_exclusive(&path, &payload).unwrap();
+        let mut claim = Claim {
+            path: path.clone(),
+            payload,
+            document,
+            _containment: None,
+        };
+        claim.mark_worker_start().unwrap();
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(launch_phase(&stored), Some("worker"));
+        assert!(
+            stored["owned_processes"].as_array().unwrap().is_empty(),
+            "the phase is written before a worker exists"
+        );
+        claim.record_worker(std::process::id()).unwrap();
+        let stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(stored["owned_processes"][0]["role"], "worker");
+        assert_eq!(launch_phase(&stored), Some("worker"));
+        assert!(claim.release(), "release follows the rewritten bytes");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_discovery_only_host_with_a_lost_job_name_is_recovered() {
+        // The host recorded that it started no worker. Its job name no
+        // longer opens, which is the expected state after its death, and
+        // the inventory finds no child of it.
+        let directory = scratch("job-name-lost-discovery");
+        let mut lock = record(4242, 1.0);
+        lock["containment"] = json!({
+            "kind": "windows_job",
+            "name": r"Local\comsol_mcp_host_4242_never_created",
+        });
+        lock["launch"] = json!({"phase": "discovery"});
+        let evidence = verify_stale_cleanup(&lock, &directory).unwrap();
+        assert_eq!(evidence["launch_phase"], "discovery");
+        assert_eq!(
+            evidence["descendants"]["unavailable"],
+            "the recorded containment cannot be read after the host exited"
+        );
+        assert_eq!(evidence["listeners"]["method"], "not_machine_verified");
+        // A host that recorded a worker keeps the operator flow.
+        lock["launch"] = json!({"phase": "worker"});
+        let error = verify_stale_cleanup(&lock, &directory).unwrap_err();
+        assert_eq!(error.code, "admission_state_uncertain");
+        let _ = fs::remove_dir_all(&directory);
     }
 }
