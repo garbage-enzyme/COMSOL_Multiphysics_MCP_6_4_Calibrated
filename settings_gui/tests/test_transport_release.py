@@ -12,7 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from comsol_mcp import discovery_manifest, release_source
-from comsol_mcp.settings import default_settings_document, normalize_settings_document
+from comsol_mcp.settings import (
+    SHIM_SOURCE_FIELDS,
+    default_settings_document,
+    normalize_settings_document,
+)
 from settings_gui import transport
 
 PLATFORM = "x86_64-pc-windows-gnu"
@@ -480,3 +484,23 @@ def _verified() -> transport.BinaryCheck:
         version=transport.host_admission.EXPECTED_SHIM_VERSION,
         platform=PLATFORM,
     )
+
+
+def test_a_check_result_without_a_digest_verifies_nothing():
+    """A shim switch needs the digest the program was verified against."""
+    unchecked = transport.BinaryCheck(
+        True,
+        "verified",
+        path="D:/launcher/comsol-mcp-shim.exe",
+        sha256=None,
+        version=transport.host_admission.EXPECTED_SHIM_VERSION,
+        platform=PLATFORM,
+    )
+    with pytest.raises(transport.SwitchRefused) as error:
+        transport.plan_switch(default_settings_document(), "shim", unchecked)
+    assert (error.value.reason_code, error.value.detail) == ("binary_unverified", "sha256_missing")
+    # A release record with extra keys contributes its fields only.
+    source = {"kind": "github_release", "digest": "a" * 64, "tag": "v0.8.2", "extra": "x"}
+    record = transport.verified_source("a" * 64, source)
+    assert record["tag"] == "v0.8.2" and "extra" not in record
+    assert set(record) == set(SHIM_SOURCE_FIELDS)

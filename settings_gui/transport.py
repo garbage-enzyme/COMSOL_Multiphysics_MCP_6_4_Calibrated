@@ -24,6 +24,7 @@ from comsol_mcp.settings import (
     SETTINGS_PATH_ENV,
     SETTINGS_SCHEMA,
     SETTINGS_VERSION,
+    SHIM_SOURCE_FIELDS,
     SettingsError,
     empty_shim_source,
     is_concrete_runtime_path,
@@ -314,7 +315,10 @@ def download_launcher(identity: ReleaseIdentity, runtime_dir: Path | str, **opti
             "download_not_offered", "the release offers no launcher to download here"
         )
     directory = Path(runtime_dir) / LAUNCHER_DIRECTORY
-    return release_source.download_asset(identity.asset, directory / identity.asset.name, **options)
+    downloaded = release_source.download_asset(
+        identity.asset, directory / identity.asset.name, **options
+    )
+    return Path(downloaded)
 
 
 # ---------------------------------------------------------------------------
@@ -626,6 +630,10 @@ def plan_switch(
     if mode == "shim":
         if binary is None or not binary.ok:
             raise SwitchRefused("binary_unverified", binary.reason_code if binary else "")
+        if binary.sha256 is None:
+            # A verified program always reports the digest it was verified
+            # against; a check result without one verified nothing.
+            raise SwitchRefused("binary_unverified", "sha256_missing")
         # The confirmation verified that the program has exactly the SHA-256
         # the user entered. That is where the trusted value came from, so the
         # switch records it. A later check against a project release replaces
@@ -668,13 +676,22 @@ def verified_source(sha256: str, source: Mapping[str, str | None] | None) -> dic
     a SHA-256 the user entered.
     """
     verified_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    record: dict[str, str | None] = {
+        **empty_shim_source(),
+        "digest": sha256,
+        "verified_at": verified_at,
+    }
     if (
         source is not None
         and source.get("digest") == sha256
         and source.get("kind") == "github_release"
     ):
-        return {**empty_shim_source(), **dict(source), "digest": sha256, "verified_at": verified_at}
-    return release_source.manual_provenance(sha256, verified_at=verified_at)
+        # Only the fields of the record; anything else in the source stays out.
+        record.update({key: value for key, value in source.items() if key in SHIM_SOURCE_FIELDS})
+        record.update({"kind": "github_release", "digest": sha256, "verified_at": verified_at})
+        return record
+    record["kind"] = "manual"
+    return record
 
 
 def describe_modes(configured: str, observation: HostObservation) -> dict[str, Any]:
