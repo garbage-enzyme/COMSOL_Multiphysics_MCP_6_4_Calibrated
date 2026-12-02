@@ -33,7 +33,7 @@ def _runtime_dependencies() -> list[str]:
 def test_declared_sdk_lane_is_the_newest_stable_minor_line() -> None:
     """The server lane is the newest stable SDK minor, not a compatibility spread."""
     dependencies = _runtime_dependencies()
-    assert "mcp>=2.2.0,<2.3" in dependencies
+    assert "mcp>=2.3.0,<2.4" in dependencies
     # The superseded 2.0 lane must not linger as a second server lane.
     assert not any(item.startswith("mcp>=2.0") for item in dependencies)
 
@@ -42,7 +42,7 @@ def test_installed_sdk_satisfies_the_declared_lane() -> None:
     value = installed_sdk_version()
     assert value is not None, "the mcp distribution must be installed"
     major, minor, *_ = (int(part) for part in value.split("."))
-    assert (major, minor) == (2, 2), value
+    assert (major, minor) == (2, 3), value
 
 
 def test_protocol_revision_is_not_the_sdk_version() -> None:

@@ -42,7 +42,7 @@
     },
     {
       "match_count": 3,
-      "match_sha256": "64350c356ffb591f3d611b3e6421686fdc3ab521582713c927554ad705748bad",
+      "match_sha256": "aaae79a88c569b2e5c51fd9557f94b98b9a75f7f1ef8c00471d38440f634cbb1",
       "path": "pyproject.toml"
     }
   ],

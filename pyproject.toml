@@ -8,7 +8,7 @@ dependencies = [
     # The MCP server lane tracks only the newest stable SDK minor line. MCP 1.x
     # clients stay supported through the ordinary-tool wire path; that is a
     # client-compatibility requirement, not a second server dependency lane.
-    "mcp>=2.2.0,<2.3",
+    "mcp>=2.3.0,<2.4",
     "matplotlib>=3.9,<4.0",
     # Two reviewed MPh lanes: the retained 1.3.1 reference lane and the 1.4.x
     # line. Add a third lane only with an explicit recorded decision.
@@ -21,7 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 manuals = [
-    "pymupdf>=1.24.0,<2",
+    "pymupdf>=2.1,<3",
 ]
 semantic-docs = [
     "numpy>=2.0,<3.0",

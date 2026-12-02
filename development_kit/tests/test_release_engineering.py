@@ -648,7 +648,7 @@ def test_support_matrix_matches_frozen_profile_counts_and_declared_dependencies(
     reviewed = _json(ROOT / "constraints" / "tested_versions.json")
     hatchling = reviewed["production_python_3_14"]["build_tooling"]["hatchling"]
     assert pyproject["build-system"]["requires"] == [f"hatchling=={hatchling}"]
-    assert pyproject["project"]["optional-dependencies"]["manuals"] == ["pymupdf>=1.24.0,<2"]
+    assert pyproject["project"]["optional-dependencies"]["manuals"] == ["pymupdf>=2.1,<3"]
     assert pyproject["project"]["requires-python"] == ">=3.14,<3.16"
     assert pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["exclude"] == [
         "/development_kit",

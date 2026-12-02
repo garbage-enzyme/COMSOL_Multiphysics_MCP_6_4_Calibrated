@@ -202,7 +202,7 @@ async def _legacy_stdio_exchange(protocol_version: str, runtime_root: Path) -> d
 
 
 def test_mcp_dependency_and_package_identity_are_the_conservative_2_0_lane() -> None:
-    assert "mcp>=2.2.0,<2.3" in _runtime_dependencies()
+    assert "mcp>=2.3.0,<2.4" in _runtime_dependencies()
     assert __version__ == "0.8.2"
 
 

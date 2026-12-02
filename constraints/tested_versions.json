@@ -14,7 +14,7 @@
   "gil_mode": "standard",
   "platform": "win_amd64",
   "direct_dependencies": {
-   "mcp": "2.2.0",
+   "mcp": "2.3.0",
    "mph": "1.4.0",
    "matplotlib": "3.11.2",
    "numpy": "2.5.3",
@@ -40,7 +40,7 @@
   },
   "optional_dependencies": {
    "manuals": {
-    "pymupdf": "1.28.2"
+    "pymupdf": "2.2"
    }
   },
   "test_result": "alpha7.6 dependency-lane candidate verified on source fbc2114: solver-free quality gate status=passed, 4929 tests, coverage 79.111% against the 73.4% minimum with every target met (artifact root D:/mcp_tests/a76q64), and release_gate exit 0 with a clean tree, isolated build, hash-pinned non-editable install, and installed stdio probes reporting comsol-mcp 0.7.6, 56 stdio tools, and comsol_client_started=false (receipt_sha256 42b76f730571da3f95633ef1d016d0a5395ebca42df0d655e363ccc9861cf568). Hosted CI run 36762510171 passed 7/7 jobs on that same exact SHA. Earlier on this lane: source c8c49a5 passed quality_gate (4928 tests, coverage 79.1%) and hosted CI run 36712241809 (7/7) after one runner-flake re-run of a 20-second Windows PowerShell launcher subprocess; predecessor c1e654d passed hosted CI run 36662156534 (7/7).",
@@ -72,7 +72,7 @@
   "platform": "win_amd64",
   "constraints": "constraints/minimum_supported_py314.txt",
   "direct_dependencies": {
-   "mcp": "2.2.0",
+   "mcp": "2.3.0",
    "mph": "1.3.1",
    "matplotlib": "3.10.7",
    "numpy": "2.3.3",
@@ -119,7 +119,7 @@
  },
  "release_lock": {
   "path": "constraints/release_locked_py314.txt",
-  "sha256": "156539debdec66428c6491463223a9f5db5d00690512e9b3e0c6c514e300d007",
+  "sha256": "71dfefe12826c885c6f0e4a755fcdcdfc124d21f3f968939764e22c03ea35264",
   "requirement_count": 44,
   "scope": "complete transitive default runtime dependencies",
   "install_mode": "pip --require-hashes followed by local wheel --no-deps",

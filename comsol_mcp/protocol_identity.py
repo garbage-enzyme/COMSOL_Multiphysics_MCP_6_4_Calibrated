@@ -153,7 +153,7 @@ def get_protocol_identity() -> dict[str, Any]:
         "sdk": {
             "distribution": "mcp",
             "installed_version": sdk_version,
-            "declared_range": ">=2.2.0,<2.3",
+            "declared_range": ">=2.3.0,<2.4",
         },
         "protocol": {
             "target_revision": TARGET_PROTOCOL_REVISION,
