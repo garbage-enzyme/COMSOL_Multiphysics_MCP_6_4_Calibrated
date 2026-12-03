@@ -40,7 +40,7 @@
   },
   "optional_dependencies": {
    "manuals": {
-    "pymupdf": "2.2"
+    "pymupdf": "1.28.2"
    }
   },
   "test_result": "alpha7.6 dependency-lane candidate verified on source fbc2114: solver-free quality gate status=passed, 4929 tests, coverage 79.111% against the 73.4% minimum with every target met (artifact root D:/mcp_tests/a76q64), and release_gate exit 0 with a clean tree, isolated build, hash-pinned non-editable install, and installed stdio probes reporting comsol-mcp 0.7.6, 56 stdio tools, and comsol_client_started=false (receipt_sha256 42b76f730571da3f95633ef1d016d0a5395ebca42df0d655e363ccc9861cf568). Hosted CI run 36762510171 passed 7/7 jobs on that same exact SHA. Earlier on this lane: source c8c49a5 passed quality_gate (4928 tests, coverage 79.1%) and hosted CI run 36712241809 (7/7) after one runner-flake re-run of a 20-second Windows PowerShell launcher subprocess; predecessor c1e654d passed hosted CI run 36662156534 (7/7).",

@@ -377,7 +377,7 @@ jobs:
           Get-Content constraints/release_locked_ubuntu_py314.txt | ForEach-Object {
             if ($_ -match '^[A-Za-z0-9][A-Za-z0-9_.-]*==[^\s]+') { $Matches[0] }
           } | Set-Content -Encoding utf8NoBOM $versionConstraints
-          python -m pip install ".[dev,manuals]" -c $versionConstraints "pymupdf==2.2"
+          python -m pip install ".[dev,manuals]" -c $versionConstraints "pymupdf==1.28.0"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -447,7 +447,7 @@ jobs:
           Get-Content constraints/release_locked_ubuntu_py314.txt | ForEach-Object {
             if ($_ -match '^[A-Za-z0-9][A-Za-z0-9_.-]*==[^\s]+') { $Matches[0] }
           } | Set-Content -Encoding utf8NoBOM $versionConstraints
-          python -m pip install ".[dev,manuals]" -c $versionConstraints "pymupdf==2.2"
+          python -m pip install ".[dev,manuals]" -c $versionConstraints "pymupdf==1.28.0"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -m pip check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
