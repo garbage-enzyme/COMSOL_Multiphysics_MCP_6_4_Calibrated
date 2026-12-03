@@ -164,11 +164,14 @@ Three operation examples:
 2. **Close with ×, then reopen**. After the tool list has loaded, or after the
    first call has returned, close the client with × and open it again at once.
    The new connection reuses the same runtime directory, loads the tool list,
-   and the call succeeds. Between the close and the reopen, `Check and recover…`
-   only states the case: when the client had loaded the tool list only, it says
-   that the host answered discovery only, so the next start recovers the record
-   on its own; when a tool had been called, it says that the host started a
-   worker, which ended with it, so the next start recovers the record on its
+   and the call succeeds. Between the close and the reopen, `Current state` on
+   the `MCP Connection` tab says what the previous host did: when the client
+   had loaded the tool list only, it says that the host answered discovery
+   only, so the next start recovers the record on its own; when a tool had
+   been called, it says that the host started a worker, which ended with it, so
+   the next start recovers the record on its own. `Check and recover…` shows
+   the record of the same host and, under what the machine found, that nothing
+   of the previous host remains and the next start recovers the record on its
    own. The next start recovers the record by itself and records the recovery
    in the new record.
 3. **Retry after occupation**. While another client uses the same runtime
