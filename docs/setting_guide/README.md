@@ -145,6 +145,42 @@ The `MCP Connection` tab sets how agent clients reach the server.
    edit. `Restore last backup` restores the newest backup while the file is still
    as written.
 
+Three operation examples:
+
+1. **First selection**. Set `Transport mode` to `Rust shim`. Click `Use the
+   interpreter of this window` to enter the `Python interpreter`. Enter the
+   launcher path under `Standalone program path`, then click `Get from GitHub
+   release`. When the file is the released asset, `SHA-256` receives the
+   released digest. When no matching file is there, `Download` becomes
+   available: it copies the released launcher into `launcher` inside the
+   working files folder, enters the path and the SHA-256, and the program
+   passes the check. The line below the buttons names the source of the
+   SHA-256: a GitHub release, or an entry by hand. After every check in the tab
+   passes, click `Confirm transport switch`. Then open
+   `Update client configurations…`, read the change for each file, and click
+   `Apply with backup`. This is done once, and the client configurations need
+   no further edit. Open the client: it receives the complete tool list of the
+   selected profile.
+2. **Close with ×, then reopen**. After the tool list has loaded, or after the
+   first call has returned, close the client with × and open it again at once.
+   The new connection reuses the same runtime directory, loads the tool list,
+   and the call succeeds. Between the close and the reopen, `Check and recover…`
+   only states the case: when the client had loaded the tool list only, it says
+   that the host answered discovery only, so the next start recovers the record
+   on its own; when a tool had been called, it says that the host started a
+   worker, which ended with it, so the next start recovers the record on its
+   own. The next start recovers the record by itself and records the recovery
+   in the new record.
+3. **Retry after occupation**. While another client uses the same runtime
+   directory, a newly started launcher refuses to start. The diagnostic begins
+   with `[admission_domain_busy]`, names the host that is still active, and asks
+   to close its client normally and retry. Close the occupying client normally,
+   or reconnect with the reconnect function of the client; the call then
+   succeeds. When a record remains after an abnormal exit, `Check and recover…`
+   shows the previous host, what it started, what the machine verified, and any
+   process still attributed to it. Stop those yourself first, then click
+   `Recover now`. It asks once, archives the record, then removes it.
+
 Only one Settings window can edit a file at a time. If the user opens it again, the
 second window explains that Settings is already open. If another program changes
 the same file while the window is open, saving stops so that neither copy silently
