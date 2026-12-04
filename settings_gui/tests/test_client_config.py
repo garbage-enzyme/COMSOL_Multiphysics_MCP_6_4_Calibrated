@@ -319,6 +319,109 @@ def test_the_json_edits_reformat_nothing_but_the_edited_values(tmp_path: Path):
     )
 
 
+JSON_OLD_KEYS = {
+    "COMSOL_MCP_DISCOVERY_MANIFEST": "C:/old/shim-discovery.json",
+    "COMSOL_MCP_SHIM_CHILD": json.dumps([PYTHON, "-m", "comsol_mcp.server"]),
+}
+
+
+def _json_entry_document(key: str, env: dict) -> dict:
+    entry = {"command": PYTHON, "args": ["-m", "comsol_mcp.server"], "env": env}
+    if key == "claude_code":
+        return {"mcpServers": {"other": {"command": "node", "args": ["x.js"]}, "comsol": entry}}
+    return {"mcp": {"servers": {"comsol": entry, "origin": {"command": "uvx", "args": ["o"]}}}}
+
+
+def _json_layouts(document: dict) -> dict[str, bytes]:
+    pretty = json.dumps(document, indent=2, ensure_ascii=False)
+    return {
+        "pretty": pretty.encode("utf-8"),
+        "crlf": "\r\n".join(pretty.splitlines()).encode("utf-8"),
+        "compact": json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8"),
+    }
+
+
+def _write_json_entry(home: Path, key: str, payload: bytes) -> Path:
+    path = default_paths(home)[key]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+    return path
+
+
+def _assert_json_entry(document: dict, key: str, env: dict) -> None:
+    entry = {"command": NEW_SHIM, "args": [], "env": env}
+    if key == "claude_code":
+        assert document["mcpServers"]["comsol"] == entry
+        assert document["mcpServers"]["other"] == {"command": "node", "args": ["x.js"]}
+    else:
+        assert document["mcp"]["servers"]["comsol"] == entry
+        assert document["mcp"]["servers"]["origin"] == {"command": "uvx", "args": ["o"]}
+
+
+@pytest.mark.parametrize(
+    ("key", "env"),
+    [
+        (
+            "claude_code",
+            {"COMSOL_MCP_DISCOVERY_MANIFEST": JSON_OLD_KEYS["COMSOL_MCP_DISCOVERY_MANIFEST"]},
+        ),
+        ("claude_code", {"COMSOL_MCP_SHIM_CHILD": JSON_OLD_KEYS["COMSOL_MCP_SHIM_CHILD"]}),
+        ("zcode", dict(JSON_OLD_KEYS)),
+        ("claude_code", {}),
+    ],
+    ids=[
+        "claude-one-old-key",
+        "claude-the-other-old-key",
+        "zcode-both-old-keys",
+        "claude-empty-env",
+    ],
+)
+@pytest.mark.parametrize("layout", ["pretty", "crlf", "compact"])
+def test_an_environment_that_keeps_no_variable_is_rewritten_as_a_whole(
+    tmp_path: Path, key: str, env: dict, layout: str
+):
+    home = tmp_path / layout
+    payload = _json_layouts(_json_entry_document(key, env))[layout]
+    path = _write_json_entry(home, key, payload)
+
+    _apply(_one(home, key))
+
+    migrated = path.read_bytes()
+    _assert_json_entry(json.loads(migrated), key, {"COMSOL_MCP_SETTINGS_PATH": SETTINGS})
+    # The layout stays: a compact file stays on one line, a CRLF file keeps CRLF.
+    assert (b"\n" not in migrated) == (layout == "compact")
+    if layout == "crlf":
+        assert migrated.count(b"\r\n") == migrated.count(b"\n")
+    # A second migration finds nothing to do and changes no byte.
+    after = _one(home, key)
+    assert after.state == "current"
+    assert client_config.plan(after, shim_path=NEW_SHIM, settings_path=SETTINGS) is None
+    assert path.read_bytes() == migrated
+
+
+@pytest.mark.parametrize(
+    "old_keys",
+    [["COMSOL_MCP_DISCOVERY_MANIFEST"], list(JSON_OLD_KEYS)],
+    ids=["one-old-key", "both-old-keys"],
+)
+@pytest.mark.parametrize("key", ["claude_code", "zcode"])
+def test_an_unrelated_variable_stays_while_the_old_keys_go(tmp_path: Path, key: str, old_keys):
+    env = {"PATH": "C:\\Windows", **{name: JSON_OLD_KEYS[name] for name in old_keys}}
+    for layout, payload in _json_layouts(_json_entry_document(key, env)).items():
+        home = tmp_path / key / layout
+        path = _write_json_entry(home, key, payload)
+
+        _apply(_one(home, key))
+
+        text = path.read_text(encoding="utf-8", newline="")
+        _assert_json_entry(
+            json.loads(text), key, {"PATH": "C:\\Windows", "COMSOL_MCP_SETTINGS_PATH": SETTINGS}
+        )
+        # The unrelated member keeps its original spelling; the old keys are gone.
+        assert '"PATH"' in text and json.dumps("C:\\Windows") in text
+        assert all(name not in text for name in old_keys)
+
+
 def test_an_entry_without_args_or_env_gets_what_it_needs(tmp_path: Path):
     document = {"mcpServers": {"comsol": {"command": OLD_SHIM}}}
     home = _home(tmp_path, {"claude_code": document})

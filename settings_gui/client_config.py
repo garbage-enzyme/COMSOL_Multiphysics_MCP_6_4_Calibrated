@@ -606,6 +606,31 @@ def _json_indent(text: str, index: int) -> str:
     return text[line_start:index]
 
 
+def _json_line_indent(text: str, index: int) -> str:
+    """Return the whitespace that starts the line of one position."""
+    line_start = text.rfind("\n", 0, index) + 1
+    line = text[line_start : index + 1]
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _json_object_interior(
+    text: str, container: tuple[int, int], members: tuple[tuple[str, str], ...]
+) -> str:
+    """Return the inside of an object that holds the given members only."""
+    body = text[container[0] : container[1]]
+    lines = [
+        f"{json.dumps(key)}: {json.dumps(value, ensure_ascii=False)}" for key, value in members
+    ]
+    if "\n" not in body:
+        return ", ".join(lines)
+    newline = "\r\n" if "\r\n" in body else "\n"
+    inner = _json_line_indent(text, container[0]) + "  "
+    # The closing brace keeps its own line when it had one.
+    before_brace = _json_indent(text, container[1] - 1)
+    closing = before_brace if not before_brace.strip() else _json_line_indent(text, container[0])
+    return newline + inner + ("," + newline + inner).join(lines) + newline + closing
+
+
 def _json_edit(text: str, keys: tuple[str, ...], name: str, after: EntryView) -> str:
     section_start, _section_end = _json_span(text, keys)
     target = next(item for item in _json_members(text, section_start) if item[0] == name)
@@ -657,6 +682,11 @@ def _json_edit(text: str, keys: tuple[str, ...], name: str, after: EntryView) ->
     env_item = next(item for item in _json_members(text, target[2]) if item[0] == "env")
     env = (env_item[2], env_item[3])
     present = {item[0]: item for item in _json_members(text, env[0])}
+    if not any(key in after.env_dict for key in present):
+        # No variable of the object stays, so one edit replaces the whole inside.
+        # Separate removals and additions left a comma before the first member.
+        edits.append((env[0] + 1, env[1] - 1, _json_object_interior(text, env, after.env)))
+        return _apply_edits(text, edits)
     for key in REMOVED_ENV:
         if key in present and key not in after.env_dict:
             remove_member(env, key)
