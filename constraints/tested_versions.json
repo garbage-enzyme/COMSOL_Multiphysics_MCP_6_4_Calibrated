@@ -20,7 +20,8 @@
    "numpy": "2.5.3",
    "scipy": "1.18.1",
    "pydantic": "2.13.5",
-   "psutil": "7.2.2"
+   "psutil": "7.2.2",
+   "pyyaml": "6.0.3"
   },
   "development_tooling": {
    "ruff": "0.16.9",
@@ -32,8 +33,7 @@
    "coverage": "7.16.2",
    "hypothesis": "6.168.3",
    "build": "1.6.1",
-   "packaging": "26.3",
-   "pyyaml": "6.0.3"
+   "packaging": "26.3"
   },
   "build_tooling": {
    "hatchling": "1.32.4"
@@ -78,7 +78,8 @@
    "numpy": "2.3.3",
    "scipy": "1.16.2",
    "pydantic": "2.12.3",
-   "psutil": "7.1.0"
+   "psutil": "7.1.0",
+   "pyyaml": "6.0.3"
   },
   "selection_basis": "earliest reviewed binary-installable versions for standard CPython 3.14 within package metadata ranges; the MCP SDK entry matches the declared newest-minor floor because the SDK lane does not retain an older installable 2.x",
   "local_resolution_result": "non-editable package install and pip check passed",
@@ -119,11 +120,11 @@
  },
  "release_lock": {
   "path": "constraints/release_locked_py314.txt",
-  "sha256": "71dfefe12826c885c6f0e4a755fcdcdfc124d21f3f968939764e22c03ea35264",
-  "requirement_count": 44,
+  "sha256": "7667380b94c40bf8dbab30d91fe0c5308ac89df3236a600011cc44f3f27fadf5",
+  "requirement_count": 45,
   "scope": "complete transitive default runtime dependencies",
   "install_mode": "pip --require-hashes followed by local wheel --no-deps",
-  "state": "opentelemetry_api_1_45_0_to_1_45_1_upgrade_20261023_pending_exact_sha_ci"
+  "state": "pyyaml_runtime_dependency_added_20261204_pending_exact_sha_ci"
  },
  "mph_lanes": {
   "policy": "two reviewed lanes: the retained 1.3.1 reference lane and the 1.4.x line",
@@ -138,6 +139,7 @@
   "Python 3.14 remains the main development and production lane; Python 3.15 uses a separate experimental solver-free CI gate without semantic-docs or licensed acceptance.",
   "The standard GIL-enabled CPython ABI is required; the free-threaded ABI is not accepted.",
   "PyMuPDF is reviewed only for the manuals extra and is outside the default runtime release lock.",
+  "PyYAML is a direct runtime dependency. The Settings application reads the DSH web profile as YAML when it updates client configurations, so a default installation must provide it.",
   "Optional semantic dependencies are outside the default runtime release lock."
  ]
 }

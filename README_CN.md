@@ -490,7 +490,8 @@ hash 不变，结束后无 client、进程或 lease 残留。
 
 - COMSOL Multiphysics 6.4。licensed acceptance 固定于 build 6.4.0.293
 - Python 3.14（标准 GIL 版本，不要使用 Windows Store 版本）
-- MPh `>=1.3.1,<1.5`、MCP SDK `>=2.2.0,<2.3`、`pydantic` 和 `psutil>=5.9.0`
+- MPh `>=1.3.1,<1.5`、MCP SDK `>=2.3.0,<2.4`、`pydantic` 和 `psutil>=5.9.0`
+- PyYAML `>=6,<7`。Settings 应用在更新客户端配置时，用 PyYAML 读取 DSH web profile。
 - 已验证配置中使用 COMSOL 自带的 Java 21 runtime
 
 Python 3.14 仍是主构建、发布与生产 lane。标准 Windows x64 Python 3.15 是

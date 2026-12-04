@@ -575,7 +575,8 @@ client, process, or lease residue.
 
 - COMSOL Multiphysics 6.4. Licensed acceptance is pinned to build 6.4.0.293
 - Python 3.14 (standard GIL-enabled build, not the Windows Store build)
-- MPh `>=1.3.1,<1.5`, MCP SDK `>=2.2.0,<2.3`, `pydantic`, and `psutil>=5.9.0`
+- MPh `>=1.3.1,<1.5`, MCP SDK `>=2.3.0,<2.4`, `pydantic`, and `psutil>=5.9.0`
+- PyYAML `>=6,<7`. The Settings application reads the DSH web profile as YAML when it updates client configurations.
 - COMSOL's Java 21 runtime in the verified configuration
 
 Python 3.14 remains the primary build, release and production lane. Standard

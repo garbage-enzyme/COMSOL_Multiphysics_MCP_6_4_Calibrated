@@ -53,6 +53,14 @@
     },
     {
       "accepted_signals": [
+        "classifier:License :: OSI Approved :: MIT License",
+        "license:MIT"
+      ],
+      "dependency": "pyyaml",
+      "reason": "PyYAML is distributed under the MIT license. The Settings application uses it to read the DSH web profile when it updates client configurations."
+    },
+    {
+      "accepted_signals": [
         "classifier:License :: OSI Approved :: BSD License",
         "license:BSD-3-Clause"
       ],

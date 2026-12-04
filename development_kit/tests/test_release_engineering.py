@@ -103,6 +103,84 @@ def test_windows_lock_backend_is_not_imported_at_module_scope(relative_path):
     assert "msvcrt" not in imported
 
 
+# Distribution names that differ from the module name that packaged code imports.
+_IMPORT_DISTRIBUTIONS = {"yaml": "pyyaml"}
+# Locked transitive dependencies: no declared dependency names them, so the
+# test below requires each one in the release lock instead.
+_LOCKED_TRANSITIVE_IMPORTS = {
+    "jpype": "jpype1",
+    "mcp_types": "mcp-types",
+    "typing_extensions": "typing-extensions",
+}
+
+
+def _module_scope_third_party_imports() -> dict[str, list[str]]:
+    """Return each third-party import that runs when a packaged module loads.
+
+    An import inside a function or a try block is optional and is not returned.
+    """
+    found: dict[str, list[str]] = {}
+    local = {"comsol_mcp", "settings_gui"}
+
+    def visit(node: ast.AST, path: Path, guarded: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                if guarded or (isinstance(child, ast.ImportFrom) and child.level):
+                    continue
+                names = (
+                    [alias.name for alias in child.names]
+                    if isinstance(child, ast.Import)
+                    else [str(child.module)]
+                )
+                for name in names:
+                    top = name.split(".")[0]
+                    if top not in sys.stdlib_module_names and top not in local:
+                        found.setdefault(top, []).append(f"{path.as_posix()}:{child.lineno}")
+                continue
+            visit(
+                child,
+                path,
+                guarded or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Try)),
+            )
+
+    for package in sorted(local):
+        for path in sorted((ROOT / package).rglob("*.py")):
+            if "tests" not in path.relative_to(ROOT).parts:
+                visit(ast.parse(path.read_text(encoding="utf-8")), path.relative_to(ROOT), False)
+    return found
+
+
+def _declared_runtime_distribution_names() -> set[str]:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    return {
+        re.split(r"[<>=!~;\s\[]", name, maxsplit=1)[0].strip().lower().replace("_", "-")
+        for name in project["dependencies"]
+    }
+
+
+def test_packaged_module_imports_are_declared_or_locked_runtime_dependencies():
+    """A default installation must provide every module that packaged code imports."""
+    found = _module_scope_third_party_imports()
+    declared = _declared_runtime_distribution_names()
+    lock_text = (ROOT / "constraints" / "release_locked_py314.txt").read_text(encoding="utf-8")
+    locked = set(re.findall(r"(?m)^([a-z0-9-]+)==", lock_text))
+    transitive = set(_LOCKED_TRANSITIVE_IMPORTS.values()) - declared
+    assert transitive <= locked, sorted(transitive - locked)
+
+    offenders = {
+        module: sites
+        for module, sites in sorted(found.items())
+        if _IMPORT_DISTRIBUTIONS.get(
+            module, _LOCKED_TRANSITIVE_IMPORTS.get(module, module.replace("_", "-").lower())
+        )
+        not in declared | transitive
+    }
+    assert offenders == {}, (
+        "packaged code imports these modules without a declared runtime dependency: "
+        + "; ".join(f"{module} at {', '.join(sites)}" for module, sites in offenders.items())
+    )
+
+
 def test_python_compatibility_receipt_publication_preserves_existing_output(tmp_path):
     output = tmp_path / "receipt.json"
     output.write_text('{"owner":"competitor"}\n', encoding="utf-8")
@@ -638,7 +716,16 @@ def test_support_matrix_matches_frozen_profile_counts_and_declared_dependencies(
     }
     assert all(item["default_enabled"] is False for item in matrix["features"])
     dependencies = "\n".join(pyproject["project"]["dependencies"])
-    for package in ("matplotlib", "mcp", "mph", "numpy", "pydantic", "psutil", "scipy"):
+    for package in (
+        "matplotlib",
+        "mcp",
+        "mph",
+        "numpy",
+        "pydantic",
+        "psutil",
+        "pyyaml",
+        "scipy",
+    ):
         assert re.search(rf"(?m)^{package}(?:[<>=]|$)", dependencies)
     assert any(
         item.startswith("build>=") for item in pyproject["project"]["optional-dependencies"]["dev"]

@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import time
+from importlib import import_module
 from importlib.metadata import distribution, entry_points, requires, version
 from importlib.resources import files
 from importlib.util import find_spec
@@ -312,6 +313,10 @@ def main() -> int:
     from comsol_mcp.tools.catalog import FEATURE_NAMES, PROFILE_NAMES, snapshot_tool_schemas
     from comsol_mcp.tools.profiles import resolve_profile
     from settings_gui.i18n import Translator
+
+    # The client configuration migration ships in the default installation.
+    # Its reader must import there as well, and it does not need tkinter.
+    import_module("settings_gui.client_config")
 
     expected_names = _load_json(args.snapshot_dir / "profile_tool_names.json")
     expected_features = _load_json(args.snapshot_dir / "feature_tool_names.json")
