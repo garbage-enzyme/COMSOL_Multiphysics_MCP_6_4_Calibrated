@@ -84,6 +84,16 @@ MAX_DOCUMENT_BYTES = 64 * 1024
 MAX_JOB_DIRECTORIES = 4096
 LEASE_READ_ATTEMPTS = 3
 LEASE_READ_RETRY_SECONDS = 0.05
+# A console host does not leave in the same instant as its last attached
+# process. It follows within a few milliseconds on an idle system and it was
+# measured at 1.2 s on a starved one (2026-12-05); two hosted recoveries on
+# 2026-12-04 were refused by a console host whose client had already gone.
+# When a console host is the only process the inventory still attributes to
+# the previous host, explicit recovery gives it this long to disappear. A
+# client that is really attached keeps it listed, so the refusal that follows
+# the wait is the one that existed before.
+CONSOLE_HOST_EXIT_GRACE_SECONDS = 5.0
+CONSOLE_HOST_POLL_SECONDS = 0.1
 TRANSPORT_MODES = ("python", "shim")
 
 WORKER_FLAG_ENV = "COMSOL_MCP_SHIM_WORKER"
@@ -751,14 +761,15 @@ def _attributable_descendants(
     in its children's records, so every live direct child of the host or of
     a recorded owned process is found. ``console_in_use_is_evidence`` (the
     explicit recovery past a lost containment) also refuses a live console
-    host among them: it outlives its console's last attached process by no
-    more than a moment (measured), and independent owners always start with
-    their own console, so a live one means a process still attached to the
-    previous host's console. POSIX reparents orphans, so the host's
-    own session is checked too: a session id equal to the host PID can only
-    have been created by the host, and Linux never reuses a PID that is
-    still in use as a session id. A live process whose parent, birth time or
-    session cannot be read is UNKNOWN, never absent.
+    host among them: independent owners always start with their own console,
+    so a live one means a process still attached to the previous host's
+    console. One that has only just lost its last client counts as well;
+    ``verify_stale_cleanup`` gives such a console host time to leave. POSIX
+    reparents orphans, so the host's own session is checked too: a session id
+    equal to the host PID can only have been created by the host, and Linux
+    never reuses a PID that is still in use as a session id. A live process
+    whose parent, birth time or session cannot be read is UNKNOWN, never
+    absent.
 
     Returns ``(scope, descendants, independent_owners)``.
     """
@@ -881,6 +892,13 @@ def _attributable_descendants(
     return f"{scope}, and every member of the host's own session", descendants, independent
 
 
+def _only_console_hosts_in_use(descendants: list[dict[str, Any]]) -> bool:
+    """True when console hosts are all the inventory still attributes."""
+    return bool(descendants) and all(
+        item.get("role") == "console_host_in_use" for item in descendants
+    )
+
+
 def verify_stale_cleanup(
     lock: Mapping[str, Any],
     runtime_dir: str | Path,
@@ -916,6 +934,13 @@ def verify_stale_cleanup(
     observation stays UNKNOWN. The evidence then names what was not
     machine-verified. ``ignore_pids`` exempts the observing process and its
     ancestors.
+
+    A console host follows its last attached process out by a moment that
+    grows under load. When it is the only process the inventory still
+    attributes to the previous host, explicit recovery waits up to
+    ``CONSOLE_HOST_EXIT_GRACE_SECONDS`` for it to leave and proceeds once it
+    is gone; one that stays is refused as before. The automatic checks answer
+    at once.
     """
     runtime = Path(runtime_dir)
     owner = _identity_fields(lock)
@@ -1028,6 +1053,7 @@ def verify_stale_cleanup(
             ) from exc
     else:
         unavailable = "the record has no containment identity"
+    console_host_wait = 0.0
     if members is not None:
         # Kernel-authoritative membership: every descendant the host kept, at
         # any depth, regardless of ppid readability or reparenting.
@@ -1052,27 +1078,40 @@ def verify_stale_cleanup(
     else:
         # No readable containment: every descendant the inventory can still
         # attribute to the host is positive evidence, explicit recovery or not.
-        scope, descendants, independent = _attributable_descendants(
-            roots,
-            ignore_pids=ignore_pids,
-            owners=owners,
-            context=(
-                "while the recorded containment cannot be read"
-                if has_containment
-                else "for a record without containment evidence"
-            ),
-            console_in_use_is_evidence=unavailable is not None,
-        )
+        def look() -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+            return _attributable_descendants(
+                roots,
+                ignore_pids=ignore_pids,
+                owners=owners,
+                context=(
+                    "while the recorded containment cannot be read"
+                    if has_containment
+                    else "for a record without containment evidence"
+                ),
+                console_in_use_is_evidence=unavailable is not None,
+            )
+
+        started = time.monotonic()
+        scope, descendants, independent = look()
+        # A console host that has not left yet is not a client. Only the
+        # operator's recovery waits for it; the automatic checks answer at once.
+        while (
+            for_explicit_recovery
+            and _only_console_hosts_in_use(descendants)
+            and time.monotonic() - started < CONSOLE_HOST_EXIT_GRACE_SECONDS
+        ):
+            time.sleep(CONSOLE_HOST_POLL_SECONDS)
+            scope, descendants, independent = look()
+        console_host_wait = time.monotonic() - started
     if descendants:
         listed = ", ".join(f"PID {item['pid']} ({item['name']})" for item in descendants)
         message = f"processes started by the previous host are still running: {listed}"
         if any(item.get("role") == "console_host_in_use" for item in descendants):
             message += f"; {_CONSOLE_IN_USE}"
-        raise HostAdmissionError(
-            "admission_cleanup_unverified",
-            message,
-            {"descendants": descendants},
-        )
+        details: dict[str, Any] = {"descendants": descendants}
+        if console_host_wait >= CONSOLE_HOST_POLL_SECONDS:
+            details["console_host_wait_seconds"] = round(console_host_wait, 3)
+        raise HostAdmissionError("admission_cleanup_unverified", message, details)
     lease = solver_lease_evidence(runtime)
     evidence: dict[str, Any] = {
         "owner": {"pid": owner[0], "process_create_time": owner[1]},
@@ -1090,6 +1129,12 @@ def verify_stale_cleanup(
     }
     if phase is not None:
         evidence["launch_phase"] = phase
+    if console_host_wait >= CONSOLE_HOST_POLL_SECONDS:
+        # Present only when the check had to look again. It measures how long
+        # a console host outlived its client; it is not one of the gaps an
+        # operator confirmation covers, so a preview that waited and a
+        # recovery that did not describe the same confirmation.
+        evidence["descendants"]["console_host_wait_seconds"] = round(console_host_wait, 3)
     if unavailable is not None:
         # Say what the machine did not verify, and do not infer listener
         # absence from an incomplete descendant list. Explicit recovery

@@ -337,6 +337,125 @@ def test_verified_durable_job_worker_does_not_block_recovery(runtime, cleanup_pr
     assert owned[0]["role"] in {"durable_job_worker", "durable_job_worker_launcher"}
 
 
+def _dead_host_with_a_verified_job_worker(runtime, cleanup_processes) -> tuple[bytes, int, float]:
+    """The durable-job recovery scenario, stopped right before its recovery."""
+    owner, child_pid = _orphan_with_live_child()
+    cleanup_processes.append(child_pid)
+    job = runtime / "jobs" / "job-1"
+    job.mkdir(parents=True)
+    (job / "state.json").write_text(
+        json.dumps(
+            {
+                "status": "running",
+                "worker_pid": child_pid,
+                "worker_process_create_time": psutil.Process(child_pid).create_time(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload = _legacy_record_is_unknown_and_needs_the_operator(runtime, owner)
+    return payload, owner["pid"], owner["process_create_time"]
+
+
+_LINGERING_CONSOLE_HOST_PID = 2_000_004
+
+
+def _lingering_console_host(monkeypatch, owner_pid: int, created: float, *, looks: int) -> list:
+    """List a console host under the owner for the first ``looks`` inventories.
+
+    A real console host follows its last client out within milliseconds, which
+    is the fast case; the row stands in for one that is slow to leave.
+    """
+    real = ha._process_inventory
+    calls: list[int] = []
+
+    def inventory():
+        rows = real()
+        calls.append(len(rows))
+        if len(calls) <= looks:
+            rows.append((_LINGERING_CONSOLE_HOST_PID, owner_pid, created + 0.2, "conhost.exe"))
+        return rows
+
+    monkeypatch.setattr(ha, "_process_inventory", inventory)
+    return calls
+
+
+@windows_parent_links
+def test_explicit_recovery_waits_for_a_console_host_that_is_slow_to_leave(
+    runtime, cleanup_processes, monkeypatch
+):
+    # Measured 2026-12-05: a console host follows its last attached process
+    # within milliseconds on an idle machine and more than a second on a
+    # starved one, where a hosted recovery was refused twice. While it is the
+    # only process the inventory still attributes to the host, it is not a
+    # client.
+    payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
+    calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=3)
+    receipt = ha.recover_after_independent_confirmation(
+        runtime, record_sha256=hashlib.sha256(payload).hexdigest(), confirmed_by="operator"
+    )
+    assert receipt["outcome"] == "recovered"
+    assert receipt["terminated_processes"] == []
+    assert len(calls) == 4, "three looks saw the console host, the fourth did not"
+    descendants = receipt["machine_verification"]["descendants"]
+    assert descendants["live"] == []
+    assert descendants["scope"].startswith("direct children of the host")
+    assert descendants["console_host_wait_seconds"] >= 0.2
+    assert not ha.lock_path_for(runtime).exists()
+
+
+@windows_parent_links
+def test_explicit_recovery_still_refuses_a_console_host_that_stays(
+    runtime, cleanup_processes, monkeypatch
+):
+    # The wait never turns a console that is really in use into an absence.
+    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 0.3)
+    monkeypatch.setattr(ha, "CONSOLE_HOST_POLL_SECONDS", 0.02)
+    payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
+    calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=10**6)
+    started = time.monotonic()
+    with pytest.raises(ha.HostAdmissionError) as error:
+        ha.recover_after_independent_confirmation(
+            runtime, record_sha256=hashlib.sha256(payload).hexdigest(), confirmed_by="operator"
+        )
+    assert time.monotonic() - started >= 0.3
+    assert error.value.reason_code == "admission_cleanup_unverified"
+    assert "console is still in use" in str(error.value)
+    assert error.value.details["console_host_wait_seconds"] >= 0.3
+    [found] = error.value.details["descendants"]
+    assert (found["pid"], found["role"], found["parent_pid"]) == (
+        _LINGERING_CONSOLE_HOST_PID,
+        "console_host_in_use",
+        owner_pid,
+    )
+    assert len(calls) >= 2, "it looked again before it refused"
+    assert ha.lock_path_for(runtime).read_bytes() == payload
+    assert not (runtime / "admission_recovered").exists()
+
+
+@windows_parent_links
+def test_preview_and_receipt_agree_after_a_console_host_was_slow_to_leave(
+    runtime, cleanup_processes, monkeypatch
+):
+    # The preview decides as --recover would, so it waits as well. What it
+    # shows the operator must be exactly what the recovery then records.
+    payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
+    calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=3)
+    preview = ha.recovery_preview(runtime)
+    assert preview["explicit_recovery"]["state"] == "ready"
+    assert len(calls) == 4, "the preview saw the console host three times and waited"
+    receipt = ha.recover_after_independent_confirmation(
+        runtime, record_sha256=preview["record_sha256"], confirmed_by="operator"
+    )
+    assert receipt["outcome"] == "recovered"
+    assert (
+        receipt["operator_confirmation"]["covers"]
+        == preview["explicit_recovery"]["operator_confirmation_covers"]
+    )
+    # The preview waited; the recovery found the console host gone and did not.
+    assert "console_host_wait_seconds" not in receipt["machine_verification"]["descendants"]
+
+
 @windows_parent_links
 def test_terminal_job_state_does_not_excuse_a_live_child(runtime, cleanup_processes):
     owner, child_pid = _orphan_with_live_child()
@@ -1499,10 +1618,12 @@ def test_a_confirmation_never_claims_an_unattributable_descendant_is_gone(runtim
 
 
 @windows_parent_links
-def test_explicit_recovery_refuses_while_the_dead_hosts_console_is_in_use(runtime):
+def test_explicit_recovery_refuses_while_the_dead_hosts_console_is_in_use(runtime, monkeypatch):
     # The host had its own hidden console. Its grandchild cannot be attributed
     # (its parent exited first), but it keeps that console in use, and a
     # console host lives only while a process is attached: visible evidence.
+    # Recovery waits for a console host to leave; this one never does.
+    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 0.3)
     report = _dead_host_with_a_grandchild(0)
     grandchild = psutil.Process(report["grandchild"])
     try:
