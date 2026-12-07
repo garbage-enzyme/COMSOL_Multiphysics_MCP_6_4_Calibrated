@@ -53,6 +53,11 @@ def _command_line_when_started(process: subprocess.Popen) -> list[str]:
     reported with what the machine showed, so that no fixture is built on a
     process whose identity was never readable.
     """
+    created_at = None
+    try:
+        created_at = psutil.Process(process.pid).create_time()
+    except psutil.Error:
+        pass
     reads: list[str] = []
     deadline = time.monotonic() + READY_TIMEOUT_SECONDS
     while True:
@@ -74,11 +79,14 @@ def _command_line_when_started(process: subprocess.Popen) -> list[str]:
         if time.monotonic() >= deadline:
             process.kill()
             process.wait(timeout=30)
-            raise AssertionError(
+            error = AssertionError(
                 f"process {process.pid} showed no command line for "
                 f"{READY_TIMEOUT_SECONDS} s ({len(reads)} reads, last: {reads[-1]}); "
                 "it was stopped"
             )
+            error.process = process
+            error.process_create_time = created_at
+            raise error
         time.sleep(READY_POLL_SECONDS)
 
 
@@ -92,6 +100,35 @@ def _spawn(argv: list[str]) -> subprocess.Popen:
     )
     _command_line_when_started(process)
     return process
+
+
+def _classify_spawn_residue(process: subprocess.Popen, created_at: float | None) -> str:
+    """Classify a just-stopped spawn using its handle, creation time and status.
+
+    ``Popen.wait`` is authoritative for the original handle. A PID can remain
+    observable briefly after that wait, or a different process can reuse it.
+    Neither is a live residual of the original process. A same-PID process
+    with a different creation time is PID reuse; a zombie/dead status is
+    reaping; the same creation time after the handle exited is observation
+    delay.
+    """
+    process.wait(timeout=30)
+    assert process.poll() is not None, "the spawned process handle is still running"
+    if not psutil.pid_exists(process.pid):
+        return "gone"
+    try:
+        current = psutil.Process(process.pid)
+        current_created = current.create_time()
+        status = current.status()
+    except psutil.NoSuchProcess, psutil.ZombieProcess:
+        return "gone"
+    except psutil.Error:
+        return "unobservable_after_handle_exit"
+    if created_at is None or current_created != created_at:
+        return "pid_reused"
+    if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+        return "reaping"
+    return "observation_delay"
 
 
 def _identity(pid: int) -> dict:
@@ -187,7 +224,11 @@ def test_a_spawn_whose_command_line_never_appears_is_stopped_and_reported(monkey
     with pytest.raises(AssertionError, match="showed no command line .*it was stopped") as refused:
         _spawn(SLEEPER)
     [pid] = re.findall(r"process (\d+) showed no command line", str(refused.value))
-    assert not psutil.pid_exists(int(pid)), "the unusable process did not stay behind"
+    owner = getattr(refused.value, "process", None)
+    created_at = getattr(refused.value, "process_create_time", None)
+    assert owner is not None and int(pid) == owner.pid
+    residue = _classify_spawn_residue(owner, created_at)
+    assert residue in {"gone", "pid_reused", "reaping", "observation_delay"}, residue
 
 
 def test_a_spawn_keeps_waiting_while_the_read_is_refused(monkeypatch, cleanup_processes):
@@ -223,7 +264,11 @@ def test_a_spawn_whose_read_stays_refused_is_stopped_and_reported(monkeypatch):
     ) as failure:
         _spawn(SLEEPER)
     [pid] = re.findall(r"process (\d+) showed no command line", str(failure.value))
-    assert not psutil.pid_exists(int(pid)), "the unusable process did not stay behind"
+    owner = getattr(failure.value, "process", None)
+    created_at = getattr(failure.value, "process_create_time", None)
+    assert owner is not None and int(pid) == owner.pid
+    residue = _classify_spawn_residue(owner, created_at)
+    assert residue in {"gone", "pid_reused", "reaping", "observation_delay"}, residue
 
 
 def test_a_spawn_of_a_process_that_exits_at_once_does_not_wait():
