@@ -29,16 +29,69 @@ windows_parent_links = pytest.mark.skipif(
     os.name != "nt", reason="POSIX reparents orphans; parent links cannot attribute them"
 )
 SLEEPER = [sys.executable, "-c", "import time; time.sleep(120)"]
+# A process can be started and still show no command line. Measured locally on
+# 2026-12-07 in WSL Ubuntu 26.04 (probe/cmdline_race.py): Linux exposes an
+# empty /proc/<pid>/cmdline between the new address space and its argument
+# vector, in 2 of 1500 spawns on an idle machine and 20 of 1500 with every CPU
+# busy. An identity signed in that window never matches its process again.
+# Run 47780945589 refused a live owner as uncertain on a hosted Ubuntu runner;
+# its junit records only the reason code, so an empty command line is the
+# inferred cause there, not an observed one. Every spawn therefore waits, with
+# a bound, until the started process shows its command line.
+READY_TIMEOUT_SECONDS = 10.0
+READY_POLL_SECONDS = 0.01
+
+
+def _command_line_when_started(process: subprocess.Popen) -> list[str]:
+    """The command line of a just-started process, or ``[]`` once it is gone.
+
+    Three cases are kept apart. A process that exited, no such process or a
+    zombie awaiting reaping, has nothing to wait for. A live process that is
+    not readable yet, with an empty command line or a refused read, is read
+    again until the deadline; a refusal is never taken as a confirmation. A
+    live process still without a command line at the deadline is stopped and
+    reported with what the machine showed, so that no fixture is built on a
+    process whose identity was never readable.
+    """
+    reads: list[str] = []
+    deadline = time.monotonic() + READY_TIMEOUT_SECONDS
+    while True:
+        try:
+            target = psutil.Process(process.pid)
+            status = target.status()
+            if status == psutil.STATUS_ZOMBIE:
+                return []
+            argv = list(target.cmdline() or [])
+            shown = f"status={status}, {len(argv)} arguments"
+        except psutil.NoSuchProcess, psutil.ZombieProcess:
+            return []  # exited: nothing to wait for
+        except psutil.Error as exc:
+            argv = []
+            shown = f"status unreadable: {type(exc).__name__}"
+        if argv:
+            return argv
+        reads.append(shown)
+        if time.monotonic() >= deadline:
+            process.kill()
+            process.wait(timeout=30)
+            raise AssertionError(
+                f"process {process.pid} showed no command line for "
+                f"{READY_TIMEOUT_SECONDS} s ({len(reads)} reads, last: {reads[-1]}); "
+                "it was stopped"
+            )
+        time.sleep(READY_POLL_SECONDS)
 
 
 def _spawn(argv: list[str]) -> subprocess.Popen:
-    return subprocess.Popen(  # noqa: S603 - fixed interpreter argv
+    process = subprocess.Popen(  # noqa: S603 - fixed interpreter argv
         argv,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
+    _command_line_when_started(process)
+    return process
 
 
 def _identity(pid: int) -> dict:
@@ -105,6 +158,81 @@ def cleanup_processes():
                 item.wait(timeout=10)
         except psutil.Error, OSError, subprocess.TimeoutExpired:
             pass
+
+
+def test_a_spawn_waits_until_the_command_line_is_readable(monkeypatch, cleanup_processes):
+    # Linux can show an empty command line for a moment after exec. A record
+    # signed in that moment never matches its process again.
+    real = psutil.Process.cmdline
+    reads: list[int] = []
+
+    def cmdline(self, *args, **kwargs):
+        value = real(self, *args, **kwargs)
+        shown = [] if len(reads) < 3 else value
+        reads.append(len(shown))
+        return shown
+
+    monkeypatch.setattr(psutil.Process, "cmdline", cmdline)
+    owner = _spawn(SLEEPER)
+    cleanup_processes.append(owner)
+    assert reads == [0, 0, 0, 3], "three empty reads, then the real command line"
+    assert _identity(owner.pid)["command_signature"] == ha.command_signature(
+        real(psutil.Process(owner.pid))
+    )
+
+
+def test_a_spawn_whose_command_line_never_appears_is_stopped_and_reported(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "READY_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(psutil.Process, "cmdline", lambda self, *args, **kwargs: [])
+    with pytest.raises(AssertionError, match="showed no command line .*it was stopped") as refused:
+        _spawn(SLEEPER)
+    [pid] = re.findall(r"process (\d+) showed no command line", str(refused.value))
+    assert not psutil.pid_exists(int(pid)), "the unusable process did not stay behind"
+
+
+def test_a_spawn_keeps_waiting_while_the_read_is_refused(monkeypatch, cleanup_processes):
+    # A refused read says nothing about the process: it is read again within
+    # the bound and is never taken as a confirmation that the process left.
+    real = psutil.Process.cmdline
+    reads: list[int] = []
+
+    def cmdline(self, *args, **kwargs):
+        reads.append(self.pid)
+        if len(reads) <= 2:
+            raise psutil.AccessDenied(self.pid)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(psutil.Process, "cmdline", cmdline)
+    owner = _spawn(SLEEPER)
+    cleanup_processes.append(owner)
+    assert len(reads) == 3, "two refused reads, then the real command line"
+    assert _identity(owner.pid)["command_signature"] == ha.command_signature(
+        real(psutil.Process(owner.pid))
+    )
+
+
+def test_a_spawn_whose_read_stays_refused_is_stopped_and_reported(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "READY_TIMEOUT_SECONDS", 0.05)
+
+    def refused(self, *_args, **_kwargs):
+        raise psutil.AccessDenied(self.pid)
+
+    monkeypatch.setattr(psutil.Process, "cmdline", refused)
+    with pytest.raises(
+        AssertionError, match=r"last: status unreadable: AccessDenied\); it was stopped"
+    ) as failure:
+        _spawn(SLEEPER)
+    [pid] = re.findall(r"process (\d+) showed no command line", str(failure.value))
+    assert not psutil.pid_exists(int(pid)), "the unusable process did not stay behind"
+
+
+def test_a_spawn_of_a_process_that_exits_at_once_does_not_wait():
+    started = time.monotonic()
+    process = _spawn([sys.executable, "-c", "pass"])
+    try:
+        assert time.monotonic() - started < READY_TIMEOUT_SECONDS / 2
+    finally:
+        process.wait(timeout=30)
 
 
 def test_acquire_publishes_the_full_record_and_release_removes_it(runtime):
@@ -298,6 +426,55 @@ def _orphan_with_live_child() -> tuple[dict, int]:
     return identity, report["child"]
 
 
+_CONSOLE_HOST_NAMES = {"conhost.exe", "openconsole.exe"}
+
+
+def _assert_only_child_and_transient_console_hosts(descendants, child_pid, owner) -> None:
+    """The live child is listed as debt; every other row must prove itself.
+
+    A console host follows its last attached process out by a moment that
+    grows under load. Measured locally on 2026-12-05: up to 1.2 s on a starved
+    workstation, so an explicit recovery run right after the host exited can
+    list the host's own console host next to real debt. The local probe
+    recorded that extra row as ``conhost.exe`` with the role
+    ``console_host_in_use`` in every failed starved call (2 of 40 on
+    02b78fd4, 4 of 40 on 3ddbd861). Run 47780945589 refused with one extra
+    PID next to the child; its junit records PIDs only, so that this was the
+    host's console host is an inference from those local calls, not an
+    observation of the hosted run.
+
+    Such a row is accepted only with all of its evidence: a console host,
+    marked as keeping the host's console in use, a direct child of the
+    recorded host, and born no earlier than the host. The child itself must be
+    present, must not be a console host and must not carry a role. A PID that
+    is listed twice is refused whatever the rows say. Anything else stays a
+    failure.
+    """
+    pids = [item.get("pid") for item in descendants]
+    assert all(isinstance(pid, int) for pid in pids), descendants
+    assert len(pids) == len(set(pids)), f"a PID is listed twice: {pids}"
+    by_pid = {item["pid"]: item for item in descendants}
+    assert child_pid in by_pid, [item.get("name") for item in descendants]
+    child = by_pid.pop(child_pid)
+    assert child.get("name", "").lower() not in _CONSOLE_HOST_NAMES, child
+    assert "role" not in child, child
+    born = child.get("process_create_time")
+    assert born is not None and born >= owner["process_create_time"], child
+    assert (child.get("parent_pid"), child.get("parent_role")) == (
+        owner["pid"],
+        "host",
+    ), child
+    for item in by_pid.values():
+        assert item.get("name", "").lower() in _CONSOLE_HOST_NAMES, item
+        assert item.get("role") == "console_host_in_use", item
+        born = item.get("process_create_time")
+        assert born is not None and born >= owner["process_create_time"], item
+        assert (item.get("parent_pid"), item.get("parent_role")) == (
+            owner["pid"],
+            "host",
+        ), item
+
+
 @windows_parent_links
 def test_live_direct_child_of_a_stale_owner_blocks_recovery(runtime, cleanup_processes):
     owner, child_pid = _orphan_with_live_child()
@@ -308,8 +485,63 @@ def test_live_direct_child_of_a_stale_owner_blocks_recovery(runtime, cleanup_pro
     with pytest.raises(ha.HostAdmissionError) as error:
         _explicit_recovery_receipt(runtime, payload)
     assert error.value.reason_code == "admission_cleanup_unverified"
-    assert [item["pid"] for item in error.value.details["descendants"]] == [child_pid]
+    _assert_only_child_and_transient_console_hosts(
+        error.value.details["descendants"], child_pid, owner
+    )
     assert ha.lock_path_for(runtime).read_bytes() == payload
+
+
+def test_an_unknown_extra_descendant_is_never_accepted():
+    # The list of a refusal may carry the host's console host in transition.
+    # It may never carry anything else, nor a console host without its
+    # evidence.
+    owner = {"pid": 700, "process_create_time": 1000.0}
+    child = {
+        "pid": 701,
+        "name": "python.exe",
+        "process_create_time": 1001.0,
+        "parent_pid": 700,
+        "parent_role": "host",
+    }
+    console = {
+        "pid": 702,
+        "name": "conhost.exe",
+        "process_create_time": 1000.1,
+        "parent_pid": 700,
+        "parent_role": "host",
+        "role": "console_host_in_use",
+    }
+    other_console = {**console, "pid": 703, "name": "OpenConsole.exe"}
+    for accepted in ([child], [child, console], [console, child], [other_console, child, console]):
+        _assert_only_child_and_transient_console_hosts(accepted, 701, owner)
+    without_role = {key: value for key, value in console.items() if key != "role"}
+    # Each list must be refused: an unknown process, a console host without
+    # each piece of its evidence, the child wearing a role or a console host's
+    # name, the child missing, and the child's PID listed twice whatever the
+    # other row says.
+    for refused in (
+        [child, {**console, "name": "python.exe"}],
+        [child, without_role],
+        [child, {**console, "role": "member"}],
+        [child, {**console, "process_create_time": 999.0}],
+        [child, {**console, "process_create_time": None}],
+        [child, {**console, "parent_pid": 703}],
+        [child, {**console, "parent_role": "owned"}],
+        [child, {"pid": 702}],
+        [{"name": "conhost.exe", "role": "console_host_in_use"}, child],
+        [{**child, "role": "console_host_in_use"}],
+        [{**child, "name": "conhost.exe"}],
+        [{**child, "process_create_time": 999.0}],
+        [{**child, "parent_pid": 703}],
+        [child, {**console, "pid": 701}],
+        [{**console, "pid": 701}, child],
+        [child, dict(child)],
+        [{**console, "pid": 701}],
+        [console],
+        [],
+    ):
+        with pytest.raises(AssertionError):
+            _assert_only_child_and_transient_console_hosts(refused, 701, owner)
 
 
 @windows_parent_links
@@ -354,7 +586,23 @@ def _dead_host_with_a_verified_job_worker(runtime, cleanup_processes) -> tuple[b
         encoding="utf-8",
     )
     payload = _legacy_record_is_unknown_and_needs_the_operator(runtime, owner)
+    # The injected console host must be the only one the recovery can see, so
+    # let the owner's own console host leave first when the machine still
+    # lists it. Bounded; a POSIX host has none.
+    _wait_until_no_console_host_of(owner["pid"])
+    # The first process listing of a session is cold: measured at 18.4 s on a
+    # starved workstation, longer than the recovery grace. Take it here, so
+    # that a grace in the tests below measures the injected console host and
+    # not a cold start. The tests install their own inventory afterwards.
+    ha._process_inventory()
     return payload, owner["pid"], owner["process_create_time"]
+
+
+def _wait_until_no_console_host_of(pid: int, timeout: float = 10.0) -> None:
+    """Bounded wait until no console host of ``pid`` is listed any more."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and _console_hosts_of(pid):
+        time.sleep(0.02)
 
 
 _LINGERING_CONSOLE_HOST_PID = 2_000_004
@@ -384,11 +632,15 @@ def _lingering_console_host(monkeypatch, owner_pid: int, created: float, *, look
 def test_explicit_recovery_waits_for_a_console_host_that_is_slow_to_leave(
     runtime, cleanup_processes, monkeypatch
 ):
-    # Measured 2026-12-05: a console host follows its last attached process
-    # within milliseconds on an idle machine and more than a second on a
-    # starved one, where a hosted recovery was refused twice. While it is the
-    # only process the inventory still attributes to the host, it is not a
-    # client.
+    # Measured locally on 2026-12-05 on a workstation: a console host follows
+    # its last attached process within milliseconds on an idle machine and
+    # more than a second on a starved one. A hosted recovery was refused with
+    # a console host listed twice (run 47350547254), and the starved local
+    # runs reproduced that refusal. While it is the only process the
+    # inventory still attributes to the host, it is not a client. The grace
+    # is widened here, so that the looks bound the wait and not a slow
+    # inventory.
+    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 60.0)
     payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
     calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=3)
     receipt = ha.recover_after_independent_confirmation(
@@ -409,7 +661,8 @@ def test_explicit_recovery_still_refuses_a_console_host_that_stays(
     runtime, cleanup_processes, monkeypatch
 ):
     # The wait never turns a console that is really in use into an absence.
-    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 0.3)
+    # Two seconds leave room for several looks even when a listing is slow.
+    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 2.0)
     monkeypatch.setattr(ha, "CONSOLE_HOST_POLL_SECONDS", 0.02)
     payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
     calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=10**6)
@@ -418,10 +671,10 @@ def test_explicit_recovery_still_refuses_a_console_host_that_stays(
         ha.recover_after_independent_confirmation(
             runtime, record_sha256=hashlib.sha256(payload).hexdigest(), confirmed_by="operator"
         )
-    assert time.monotonic() - started >= 0.3
+    assert time.monotonic() - started >= 2.0
     assert error.value.reason_code == "admission_cleanup_unverified"
     assert "console is still in use" in str(error.value)
-    assert error.value.details["console_host_wait_seconds"] >= 0.3
+    assert error.value.details["console_host_wait_seconds"] >= 2.0
     [found] = error.value.details["descendants"]
     assert (found["pid"], found["role"], found["parent_pid"]) == (
         _LINGERING_CONSOLE_HOST_PID,
@@ -438,7 +691,9 @@ def test_preview_and_receipt_agree_after_a_console_host_was_slow_to_leave(
     runtime, cleanup_processes, monkeypatch
 ):
     # The preview decides as --recover would, so it waits as well. What it
-    # shows the operator must be exactly what the recovery then records.
+    # shows the operator must be exactly what the recovery then records. The
+    # grace is widened so that the looks, not a slow inventory, bound the wait.
+    monkeypatch.setattr(ha, "CONSOLE_HOST_EXIT_GRACE_SECONDS", 60.0)
     payload, owner_pid, created = _dead_host_with_a_verified_job_worker(runtime, cleanup_processes)
     calls = _lingering_console_host(monkeypatch, owner_pid, created, looks=3)
     preview = ha.recovery_preview(runtime)
@@ -452,8 +707,10 @@ def test_preview_and_receipt_agree_after_a_console_host_was_slow_to_leave(
         receipt["operator_confirmation"]["covers"]
         == preview["explicit_recovery"]["operator_confirmation_covers"]
     )
-    # The preview waited; the recovery found the console host gone and did not.
-    assert "console_host_wait_seconds" not in receipt["machine_verification"]["descendants"]
+    # The preview waited; the recovery looked once, found no console host and
+    # did not look again. The count of listings proves it without depending
+    # on how long one listing takes.
+    assert len(calls) == 5, "the recovery looked once and did not wait"
 
 
 @windows_parent_links
