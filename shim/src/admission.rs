@@ -1186,6 +1186,149 @@ fn independent_role(
         .then(|| format!("{role}_launcher"))
 }
 
+/// One process inventory, or the refusal for one that cannot be read.
+fn inventory() -> Result<Vec<procinfo::Entry>, Refusal> {
+    procinfo::snapshot().map_err(|problem| Refusal {
+        code: "admission_state_uncertain",
+        message: format!("the process inventory is incomplete: {problem}"),
+    })
+}
+
+// A console host follows its last attached process out by a moment that
+// grows with load. Measured locally on 2026-12-05 (the record is beside
+// CONSOLE_HOST_EXIT_GRACE_SECONDS in comsol_mcp/host_admission.py): within
+// milliseconds on an idle workstation, up to 1.2 s on a starved one. A shim
+// that starts right after the previous one was killed can therefore still
+// list the dead host's console host.
+//
+// A recovery behind a lost job is the shim's automatic path: the shim has no
+// operator flow. While console hosts in use are all the inventory still
+// attributes to the previous host, recovery gives them this long to leave
+// and looks again after each interval. One that stays is refused as before:
+// a process that is really attached keeps its console host listed, and any
+// other live child ends the wait at once. Both values are those of the
+// Python explicit recovery; a test pins them together.
+const CONSOLE_HOST_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const CONSOLE_HOST_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What one inventory still attributes to the roots, by parent links.
+#[derive(Debug)]
+struct Attributable {
+    /// Live children that are not cleanup debt, with the reason.
+    independent: Vec<Value>,
+    /// Live children that are cleanup debt: pid, name, parent pid, role.
+    descendants: Vec<(u32, String, u32, String)>,
+}
+
+/// The direct children of the roots that the inventory still lists.
+///
+/// Every process a shim starts was in its kill-on-close job, so after the job
+/// ended with the host at most a direct child is left. A console host is
+/// debt named ``console_host_in_use``: it serves a console and holds no
+/// work, and a live one means a process is still attached to the previous
+/// host's console.
+fn attributable_children(
+    rows: &[procinfo::Entry],
+    roots: &[(u32, f64, String)],
+    owners: &std::collections::HashMap<u32, (f64, &'static str)>,
+    ignore_pids: &[u32],
+) -> Attributable {
+    let mut independent = Vec::new();
+    let mut descendants = Vec::new();
+    for (root_pid, root_created, _role) in roots {
+        let holder = procinfo::probe(*root_pid);
+        for row in rows {
+            if row.ppid != *root_pid || row.pid == *root_pid || ignore_pids.contains(&row.pid) {
+                continue;
+            }
+            let Probe::Alive(created) = procinfo::probe(row.pid) else {
+                continue;
+            };
+            if created + CREATE_TIME_TOLERANCE_SECONDS < *root_created {
+                continue; // Born before the recorded process: not its child.
+            }
+            if let Probe::Alive(holder_created) = holder
+                && (holder_created - root_created).abs() > CREATE_TIME_TOLERANCE_SECONDS
+                && created + CREATE_TIME_TOLERANCE_SECONDS >= holder_created
+            {
+                continue; // A child of the process that now reuses the PID.
+            }
+            let name = row.name.to_ascii_lowercase();
+            if CONSOLE_HOSTS.contains(&name.as_str()) {
+                descendants.push((
+                    row.pid,
+                    row.name.clone(),
+                    row.ppid,
+                    "console_host_in_use".to_owned(),
+                ));
+                continue;
+            }
+            match independent_role(row, created, owners, rows) {
+                Some(role) => {
+                    independent.push(json!({"pid": row.pid, "name": row.name, "role": role}))
+                }
+                None => descendants.push((row.pid, row.name.clone(), row.ppid, "child".to_owned())),
+            }
+        }
+    }
+    Attributable {
+        independent,
+        descendants,
+    }
+}
+
+/// Whether console hosts in use are all that one look still lists as debt.
+fn only_console_hosts_in_use(descendants: &[(u32, String, u32, String)]) -> bool {
+    !descendants.is_empty()
+        && descendants
+            .iter()
+            .all(|(_pid, _name, _ppid, role)| role == "console_host_in_use")
+}
+
+/// Look again while console hosts are the only debt, with a bound.
+///
+/// ``found`` is what one inventory attributed. While console hosts in use
+/// are all it lists, ``look`` takes another inventory after each ``poll``
+/// until ``grace`` has passed. The result is the last look's findings and
+/// the time spent re-looking. The time is ``None`` when nothing had to be
+/// looked at again, so that a finding that was accepted or refused at once
+/// carries no wait. A look that fails ends the wait with its refusal: an
+/// inventory that cannot be read is never taken for a console host that
+/// left.
+fn wait_for_console_hosts(
+    mut found: Attributable,
+    mut look: impl FnMut() -> Result<Attributable, Refusal>,
+    grace: std::time::Duration,
+    poll: std::time::Duration,
+) -> Result<(Attributable, Option<std::time::Duration>), Refusal> {
+    if !only_console_hosts_in_use(&found.descendants) {
+        return Ok((found, None));
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let waited = started.elapsed();
+        if waited >= grace {
+            return Ok((found, Some(waited)));
+        }
+        std::thread::sleep(poll.min(grace - waited));
+        found = look()?;
+        if !only_console_hosts_in_use(&found.descendants) {
+            return Ok((found, Some(started.elapsed())));
+        }
+    }
+}
+
+/// The console-host wait that the recovery evidence records, in seconds.
+///
+/// ``None`` when nothing had to be looked at again, or for less than one
+/// interval. The Python recovery records the same field on the same
+/// condition.
+fn console_host_wait_seconds(waited: Option<std::time::Duration>) -> Option<f64> {
+    waited
+        .filter(|waited| *waited >= CONSOLE_HOST_POLL)
+        .map(|waited| (waited.as_secs_f64() * 1000.0).round() / 1000.0)
+}
+
 /// Read-only solver-lease check shared by fresh admission and recovery.
 fn solver_lease_evidence(runtime: &Path) -> Result<Value, Refusal> {
     let path = runtime.join(SOLVER_LEASE_FILE);
@@ -1368,13 +1511,12 @@ fn verify_stale_cleanup_inner(
         roots.push((pid, created, role));
     }
 
-    let rows = procinfo::snapshot().map_err(|problem| Refusal {
-        code: "admission_state_uncertain",
-        message: format!("the process inventory is incomplete: {problem}"),
-    })?;
+    let rows = inventory()?;
     let owners = independent_owner_identities(runtime)?;
     let mut descendants = Vec::new();
     let mut independent = Vec::new();
+    // Time spent looking again for a console host that had not left yet.
+    let mut console_host_wait: Option<std::time::Duration> = None;
     let containment = lock.get("containment");
     let containment_kind = containment
         .and_then(Value::as_object)
@@ -1428,49 +1570,26 @@ fn verify_stale_cleanup_inner(
                 } else {
                     WORKER_SCOPE
                 };
-                for (root_pid, root_created, _role) in &roots {
-                    let holder = procinfo::probe(*root_pid);
-                    for row in &rows {
-                        if row.ppid != *root_pid
-                            || row.pid == *root_pid
-                            || ignore_pids.contains(&row.pid)
-                        {
-                            continue;
-                        }
-                        let Probe::Alive(created) = procinfo::probe(row.pid) else {
-                            continue;
-                        };
-                        if created + CREATE_TIME_TOLERANCE_SECONDS < *root_created {
-                            continue; // Born before the recorded process: not its child.
-                        }
-                        if let Probe::Alive(holder_created) = holder
-                            && (holder_created - root_created).abs() > CREATE_TIME_TOLERANCE_SECONDS
-                            && created + CREATE_TIME_TOLERANCE_SECONDS >= holder_created
-                        {
-                            continue; // A child of the process that now reuses the PID.
-                        }
-                        let name = row.name.to_ascii_lowercase();
-                        if CONSOLE_HOSTS.contains(&name.as_str()) {
-                            descendants.push((
-                                row.pid,
-                                row.name.clone(),
-                                row.ppid,
-                                "console_host_in_use".to_owned(),
-                            ));
-                            continue;
-                        }
-                        match independent_role(row, created, &owners, &rows) {
-                            Some(role) => independent
-                                .push(json!({"pid": row.pid, "name": row.name, "role": role})),
-                            None => descendants.push((
-                                row.pid,
-                                row.name.clone(),
-                                row.ppid,
-                                "child".to_owned(),
-                            )),
-                        }
-                    }
-                }
+                // A console host that has not left yet is not a client. While
+                // console hosts are the only debt, the inventory is taken
+                // again with a bound; see CONSOLE_HOST_EXIT_GRACE. The first
+                // look is the inventory this function already took.
+                let (found, waited) = wait_for_console_hosts(
+                    attributable_children(&rows, &roots, &owners, ignore_pids),
+                    || {
+                        Ok(attributable_children(
+                            &inventory()?,
+                            &roots,
+                            &independent_owner_identities(runtime)?,
+                            ignore_pids,
+                        ))
+                    },
+                    CONSOLE_HOST_EXIT_GRACE,
+                    CONSOLE_HOST_POLL,
+                )?;
+                independent = found.independent;
+                descendants = found.descendants;
+                console_host_wait = waited;
             }
             Err(problem) => {
                 return refusal(
@@ -1505,6 +1624,13 @@ fn verify_stale_cleanup_inner(
             json!("the recorded containment cannot be read after the host exited");
         evidence["descendants"]["not_machine_verified"] =
             json!("kernel membership of the host containment");
+        // Present only when the check had to look again for a console host.
+        // It measures how long the console host outlived its client; it is
+        // not one of the gaps the contract covers and does not change the
+        // basis.
+        if let Some(seconds) = console_host_wait_seconds(console_host_wait) {
+            evidence["descendants"]["console_host_wait_seconds"] = json!(seconds);
+        }
         let note = if worker_session {
             "the membership of the host containment was not read; the host was a shim ".to_owned()
                 + "that recorded its worker, every process it started was in its "
@@ -2343,6 +2469,501 @@ mod tests {
         let error = verify_stale_cleanup(&lock, &directory).unwrap_err();
         assert_eq!(error.code, "admission_state_uncertain");
         assert!(error.message.contains("--show"), "{}", error.message);
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    // ---- console hosts that are slow to leave ------------------------------
+    //
+    // The looks in the tests up to the real ones are scripts: they answer
+    // from a counter and touch no process.
+
+    const LONG: std::time::Duration = std::time::Duration::from_secs(30);
+    const POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+    fn console_host_row(pid: u32, parent: u32) -> (u32, String, u32, String) {
+        (
+            pid,
+            "conhost.exe".to_owned(),
+            parent,
+            "console_host_in_use".to_owned(),
+        )
+    }
+
+    fn child_row(pid: u32, parent: u32) -> (u32, String, u32, String) {
+        (pid, "python.exe".to_owned(), parent, "child".to_owned())
+    }
+
+    fn attributed(descendants: Vec<(u32, String, u32, String)>) -> Attributable {
+        Attributable {
+            independent: Vec::new(),
+            descendants,
+        }
+    }
+
+    #[test]
+    fn a_finding_without_a_console_host_is_not_looked_at_again() {
+        // Nothing attributed: accepted at once, and no wait is measured.
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            attributed(Vec::new()),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(attributed(Vec::new()))
+            },
+            LONG,
+            POLL,
+        )
+        .unwrap();
+        assert!(found.descendants.is_empty());
+        assert_eq!(waited, None);
+        assert_eq!(calls.get(), 0);
+
+        // A live child beside the console host: refused at once. The wait is
+        // for a console host that is the only debt, never for debt itself.
+        let (found, waited) = wait_for_console_hosts(
+            attributed(vec![child_row(52, 5), console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(attributed(Vec::new()))
+            },
+            LONG,
+            POLL,
+        )
+        .unwrap();
+        assert_eq!(
+            found.descendants,
+            vec![child_row(52, 5), console_host_row(51, 5)]
+        );
+        assert_eq!(waited, None);
+        assert_eq!(calls.get(), 0, "a live child is refused at once");
+    }
+
+    #[test]
+    fn a_console_host_that_leaves_ends_the_wait() {
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            attributed(vec![console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(match calls.get() {
+                    1 => attributed(vec![console_host_row(51, 5)]),
+                    _ => attributed(Vec::new()),
+                })
+            },
+            LONG,
+            POLL,
+        )
+        .unwrap();
+        assert!(found.descendants.is_empty());
+        assert_eq!(
+            calls.get(),
+            2,
+            "it looked again until the console host left"
+        );
+        let waited = waited.expect("the wait is measured once it looked again");
+        assert!(waited >= POLL && waited < LONG, "{waited:?}");
+    }
+
+    #[test]
+    fn a_console_host_that_stays_is_handed_back_when_the_grace_passes() {
+        let grace = std::time::Duration::from_millis(300);
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            attributed(vec![console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(attributed(vec![console_host_row(51, 5)]))
+            },
+            grace,
+            POLL,
+        )
+        .unwrap();
+        assert_eq!(found.descendants, vec![console_host_row(51, 5)]);
+        assert!(waited.is_some_and(|waited| waited >= grace), "{waited:?}");
+        assert!(
+            calls.get() >= 2,
+            "it looked again before it gave up: {}",
+            calls.get()
+        );
+
+        // The refusal is the one that existed before the wait.
+        let directory = scratch("console-host-stays");
+        let error = finish_stale_verification(
+            5,
+            1.0,
+            Vec::new(),
+            Vec::new(),
+            found.descendants,
+            &directory,
+            DISCOVERY_SCOPE,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "admission_cleanup_unverified");
+        assert_eq!(
+            error.message,
+            "processes started by the previous host are still running: PID 51 (conhost.exe)"
+        );
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn a_live_child_found_while_waiting_ends_the_wait_at_once() {
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            attributed(vec![console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(match calls.get() {
+                    1 => attributed(vec![console_host_row(51, 5)]),
+                    _ => attributed(vec![child_row(52, 5)]),
+                })
+            },
+            LONG,
+            POLL,
+        )
+        .unwrap();
+        assert_eq!(found.descendants, vec![child_row(52, 5)]);
+        assert_eq!(calls.get(), 2, "the child ended the wait, not the grace");
+        assert!(waited.is_some_and(|waited| waited < LONG));
+    }
+
+    #[test]
+    fn a_look_that_cannot_be_read_refuses_instead_of_accepting() {
+        let calls = std::cell::Cell::new(0usize);
+        let error = wait_for_console_hosts(
+            attributed(vec![console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                refusal(
+                    "admission_state_uncertain",
+                    "the process inventory is incomplete: denied",
+                )
+            },
+            LONG,
+            POLL,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "admission_state_uncertain");
+        assert!(
+            error.message.ends_with("incomplete: denied"),
+            "{}",
+            error.message
+        );
+        assert_eq!(calls.get(), 1, "an unreadable inventory ends the wait");
+    }
+
+    #[test]
+    fn no_grace_leaves_the_finding_as_it_was() {
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            attributed(vec![console_host_row(51, 5)]),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(attributed(Vec::new()))
+            },
+            std::time::Duration::ZERO,
+            POLL,
+        )
+        .unwrap();
+        assert_eq!(found.descendants, vec![console_host_row(51, 5)]);
+        assert_eq!(calls.get(), 0, "there was no grace to wait in");
+        assert_eq!(console_host_wait_seconds(waited), None);
+    }
+
+    #[test]
+    fn the_evidence_records_a_wait_only_when_it_looked_again() {
+        use std::time::Duration;
+        assert_eq!(console_host_wait_seconds(None), None);
+        assert_eq!(console_host_wait_seconds(Some(Duration::ZERO)), None);
+        assert_eq!(
+            console_host_wait_seconds(Some(CONSOLE_HOST_POLL - Duration::from_millis(1))),
+            None
+        );
+        assert_eq!(
+            console_host_wait_seconds(Some(CONSOLE_HOST_POLL)),
+            Some(0.1)
+        );
+        assert_eq!(
+            console_host_wait_seconds(Some(Duration::from_millis(1234))),
+            Some(1.234)
+        );
+        assert_eq!(
+            console_host_wait_seconds(Some(CONSOLE_HOST_EXIT_GRACE)),
+            Some(5.0)
+        );
+    }
+
+    /// The float a Python module assigns to ``name`` at its top level.
+    fn python_float(source: &str, name: &str) -> Option<f64> {
+        source
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name} = ")))?
+            .split('#')
+            .next()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    #[test]
+    fn the_console_host_grace_matches_the_python_recovery() {
+        // The Python development kit pins its operator texts to these
+        // sources; this pins the wait to the Python explicit recovery.
+        let python = include_str!("../../comsol_mcp/host_admission.py");
+        assert_eq!(
+            python_float(python, "CONSOLE_HOST_EXIT_GRACE_SECONDS"),
+            Some(CONSOLE_HOST_EXIT_GRACE.as_secs_f64())
+        );
+        assert_eq!(
+            python_float(python, "CONSOLE_HOST_POLL_SECONDS"),
+            Some(CONSOLE_HOST_POLL.as_secs_f64())
+        );
+    }
+
+    // ---- the same with a real child process. The path is Windows-only. ----
+
+    #[cfg(windows)]
+    /// A real child of this test process: ``ping`` answers ``replies`` times,
+    /// about a second apart, and then exits on its own.
+    fn pinger(replies: u32) -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("ping")
+            .args(["-n", &replies.to_string(), "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("ping starts")
+    }
+
+    #[cfg(windows)]
+    /// A real child of this test process. The test process stands in for the
+    /// recorded host, and the inventory names the child a console host.
+    struct ListedConsoleHost {
+        child: std::process::Child,
+        pid: u32,
+        host: u32,
+        roots: [(u32, f64, String); 1],
+        owners: std::collections::HashMap<u32, (f64, &'static str)>,
+    }
+
+    #[cfg(windows)]
+    impl ListedConsoleHost {
+        fn new(replies: u32) -> Self {
+            let child = pinger(replies);
+            let host = std::process::id();
+            Self {
+                pid: child.id(),
+                child,
+                host,
+                roots: [(
+                    host,
+                    procinfo::own_create_time().unwrap(),
+                    "host".to_owned(),
+                )],
+                owners: std::collections::HashMap::new(),
+            }
+        }
+
+        fn row(&self, name: &str) -> procinfo::Entry {
+            procinfo::Entry {
+                pid: self.pid,
+                ppid: self.host,
+                name: name.to_owned(),
+            }
+        }
+
+        fn look(&self) -> Attributable {
+            attributable_children(&[self.row("conhost.exe")], &self.roots, &self.owners, &[])
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_child_is_debt_unless_the_inventory_names_it_a_console_host() {
+        let mut listed = ListedConsoleHost::new(60);
+
+        // Under its own name it is a live child of the host: cleanup debt.
+        let real = procinfo::snapshot().unwrap();
+        let own = real
+            .iter()
+            .find(|entry| entry.pid == listed.pid)
+            .expect("the child is listed");
+        assert_eq!(own.ppid, listed.host);
+        let found = attributable_children(
+            std::slice::from_ref(own),
+            &listed.roots,
+            &listed.owners,
+            &[],
+        );
+        assert_eq!(
+            found.descendants,
+            vec![(
+                listed.pid,
+                own.name.clone(),
+                listed.host,
+                "child".to_owned()
+            )]
+        );
+        assert!(found.independent.is_empty());
+
+        // Named as a console host, in any case, it is the console of the host
+        // in use: debt, never an independent owner. The row keeps the name
+        // as the inventory listed it.
+        for name in ["conhost.exe", "CONHOST.EXE", "OpenConsole.exe"] {
+            let found =
+                attributable_children(&[listed.row(name)], &listed.roots, &listed.owners, &[]);
+            assert_eq!(
+                found.descendants,
+                vec![(
+                    listed.pid,
+                    name.to_owned(),
+                    listed.host,
+                    "console_host_in_use".to_owned()
+                )],
+                "{name}"
+            );
+            assert!(found.independent.is_empty(), "{name}");
+        }
+
+        // A row with another parent, or an ignored PID, is nothing of this host.
+        let mut elsewhere = listed.row("conhost.exe");
+        elsewhere.ppid = listed.host.wrapping_add(1);
+        assert!(
+            attributable_children(&[elsewhere], &listed.roots, &listed.owners, &[])
+                .descendants
+                .is_empty()
+        );
+        assert!(
+            attributable_children(
+                &[listed.row("conhost.exe")],
+                &listed.roots,
+                &listed.owners,
+                &[listed.pid]
+            )
+            .descendants
+            .is_empty()
+        );
+
+        // A host recorded as born after the child did not start it.
+        let later = [(
+            listed.host,
+            procinfo::own_create_time().unwrap() + 1000.0,
+            "host".to_owned(),
+        )];
+        assert!(
+            attributable_children(&[listed.row("conhost.exe")], &later, &listed.owners, &[])
+                .descendants
+                .is_empty()
+        );
+
+        // Once it has exited, a row for it is gone: not debt, and not unknown.
+        listed.child.kill().unwrap();
+        listed.child.wait().unwrap();
+        let found = attributable_children(
+            &[listed.row("conhost.exe"), listed.row(&own.name)],
+            &listed.roots,
+            &listed.owners,
+            &[],
+        );
+        assert!(found.descendants.is_empty(), "{:?}", found.descendants);
+        assert!(found.independent.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_console_host_that_really_leaves_ends_the_wait() {
+        // About two seconds of life. The first look lists it, and the wait
+        // ends when the process is gone, well before the grace.
+        let mut listed = ListedConsoleHost::new(3);
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            listed.look(),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(listed.look())
+            },
+            LONG,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap();
+        listed.child.wait().expect("it has exited by now");
+        assert!(found.descendants.is_empty(), "{:?}", found.descendants);
+        assert!(
+            calls.get() >= 1,
+            "it looked again while the console host ran"
+        );
+        assert!(
+            waited.is_some_and(|waited| waited >= POLL && waited < LONG),
+            "{waited:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_console_host_that_really_stays_is_still_debt_after_the_grace() {
+        let mut listed = ListedConsoleHost::new(60);
+        let grace = std::time::Duration::from_millis(300);
+        let calls = std::cell::Cell::new(0usize);
+        let (found, waited) = wait_for_console_hosts(
+            listed.look(),
+            || {
+                calls.set(calls.get() + 1);
+                Ok(listed.look())
+            },
+            grace,
+            POLL,
+        )
+        .unwrap();
+        listed.child.kill().unwrap();
+        listed.child.wait().unwrap();
+        assert_eq!(
+            found.descendants,
+            vec![console_host_row(listed.pid, listed.host)]
+        );
+        assert!(waited.is_some_and(|waited| waited >= grace), "{waited:?}");
+        assert!(calls.get() >= 2, "it looked again before it gave up");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_real_child_of_the_recorded_host_is_refused_without_a_wait() {
+        // The record names this test process as the host, behind a lost job
+        // and on the contract: the automatic recovery. A real child of it is
+        // debt at once, whatever else the inventory lists.
+        let mut child = pinger(60);
+        let directory = scratch("lost-job-real-child");
+        let mut lock = record(std::process::id(), procinfo::own_create_time().unwrap());
+        lock["containment"] = json!({
+            "kind": "windows_job",
+            "name": r"Local\comsol_mcp_host_test_never_created_child",
+        });
+        lock["launch"] = json!({"phase": "discovery"});
+        let started = std::time::Instant::now();
+        let error = verify_stale_cleanup(&lock, &directory).unwrap_err();
+        let elapsed = started.elapsed();
+        let pid = child.id();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(error.code, "admission_cleanup_unverified");
+        assert!(
+            error
+                .message
+                .starts_with("processes started by the previous host are still running: "),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains(&format!("PID {pid} (")),
+            "{}",
+            error.message
+        );
+        assert!(
+            elapsed < CONSOLE_HOST_EXIT_GRACE,
+            "a live child is not waited for: {elapsed:?}"
+        );
         let _ = fs::remove_dir_all(&directory);
     }
 }
