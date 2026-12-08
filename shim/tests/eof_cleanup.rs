@@ -2035,8 +2035,233 @@ fn hard_kill(session: &mut Session) {
     let _ = session.proc.wait();
 }
 
+/// What the evidence of a recovered launch-phase record must say on the
+/// platform the control runs on. `phase` is the phase the stale record
+/// carried, or `None` for a record that had none.
+///
+/// Common to both platforms: the evidence carries the phase the stale record
+/// carried (none when the record had none), lists no live descendant and no
+/// independent owner, and finds no solver lease. What the recovery rests on
+/// differs. On Windows the job died with the host's only handle, so the
+/// recovery rests on the launch-phase contract: the evidence says which
+/// membership was not read and what was checked in its place, and does not
+/// claim machine-verified listeners. On POSIX the session stays readable
+/// after the host's death, the kernel membership decides, and the evidence
+/// names that scope and claims no gap.
+fn expect_recovery_evidence(cleanup: &Value, phase: Option<&str>) -> Result<(), String> {
+    match phase {
+        Some(phase) => expect(
+            cleanup["launch_phase"] == json!(phase),
+            &format!("the recovery evidence does not name the phase: {cleanup}"),
+        ),
+        None => expect(
+            cleanup.get("launch_phase").is_none(),
+            &format!("the stale record had no phase, yet the evidence names one: {cleanup}"),
+        ),
+    }?;
+    expect(
+        cleanup["descendants"]["live"] == json!([]),
+        &format!("a live descendant is listed: {cleanup}"),
+    )?;
+    expect(
+        cleanup["descendants"]["independent_owners"] == json!([]),
+        &format!("an independent owner is listed: {cleanup}"),
+    )?;
+    expect(
+        cleanup["solver_lease"]["state"] == json!("absent"),
+        &format!("the solver lease is not absent: {cleanup}"),
+    )?;
+    #[cfg(windows)]
+    {
+        // What stood in for the membership that could not be read, by phase:
+        // the admission's DISCOVERY_SCOPE and WORKER_SCOPE.
+        const DISCOVERY: &str =
+            "the host recorded that it started no worker; no live child of it remains";
+        const WORKER: &str = "the host recorded its worker; the worker is gone, and no live \
+                               child of the host or of the worker remains";
+        let checked = match phase {
+            Some("discovery") => DISCOVERY,
+            Some("worker") => WORKER,
+            other => {
+                return Err(format!(
+                    "behind a lost job, Windows recovers only a record that names a phase; \
+                     got {other:?}"
+                ));
+            }
+        };
+        expect(
+            cleanup["descendants"]["scope"] == json!(checked),
+            &format!(
+                "the recovery evidence does not say what stood in for the membership: {cleanup}"
+            ),
+        )?;
+        expect(
+            cleanup["descendants"]["unavailable"]
+                == json!("the recorded containment cannot be read after the host exited"),
+            &format!("the recovery evidence does not name the gap: {cleanup}"),
+        )?;
+        expect(
+            cleanup["descendants"]["not_machine_verified"]
+                == json!("kernel membership of the host containment"),
+            &format!("the recovery evidence does not say what was not verified: {cleanup}"),
+        )?;
+        expect(
+            cleanup["listeners"]["method"] == json!("not_machine_verified"),
+            &format!(
+                "the listeners are claimed as verified although the membership was not \
+                 read: {cleanup}"
+            ),
+        )?;
+        expect(
+            cleanup["basis"] == json!("launch_phase_contract"),
+            &format!("the recovery evidence does not name the contract: {cleanup}"),
+        )?;
+        expect(
+            cleanup["contract"]["decision"] == json!("caller decision 2026-12-01, option A"),
+            &format!("the recovery evidence does not name the decision: {cleanup}"),
+        )?;
+    }
+    #[cfg(unix)]
+    {
+        expect(
+            cleanup["descendants"]["scope"]
+                == json!("kernel membership of the recorded host containment"),
+            &format!(
+                "the recovery evidence does not say that the kernel membership decided: \
+                 {cleanup}"
+            ),
+        )?;
+        for key in ["unavailable", "not_machine_verified"] {
+            expect(
+                cleanup["descendants"].get(key).is_none(),
+                &format!(
+                    "the membership was read, yet the evidence claims the gap `{key}`: \
+                     {cleanup}"
+                ),
+            )?;
+        }
+        for key in ["basis", "contract"] {
+            expect(
+                cleanup.get(key).is_none(),
+                &format!(
+                    "the kernel membership decided, yet the evidence claims `{key}`: \
+                     {cleanup}"
+                ),
+            )?;
+        }
+        expect(
+            cleanup["listeners"]["method"] == json!("owned_process_absence"),
+            &format!(
+                "the listeners are not attributed to the absence of every process: \
+                 {cleanup}"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// The evidence names the worker the stale record listed, as one that went
+/// with its host.
+fn expect_recorded_worker_gone(cleanup: &Value, kept: &Value) -> Result<(), String> {
+    let recorded = kept["owned_processes"]
+        .as_array()
+        .expect("the stale record lists the processes it owned")
+        .iter()
+        .find(|owned| owned["role"] == json!("worker"))
+        .expect("the stale record lists its worker");
+    let listed = cleanup["owned_processes"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["pid"] == recorded["pid"]
+                && item["role"] == json!("worker")
+                && item["state"] == json!("stale")
+        })
+    });
+    expect(
+        listed,
+        &format!(
+            "the recovery evidence does not name the worker that went with its host: \
+             {cleanup}"
+        ),
+    )
+}
+
+/// Whether the session the record names has no live process.
+///
+/// POSIX only. The record names the session its host led, and a session
+/// stays readable after the host's death: the kernel answers for every
+/// process in it. A process that exited but is not reaped yet is a zombie
+/// and does not count, and a process that left the table while the table
+/// was being read is gone. A slot that cannot be read for any other reason
+/// is not taken as gone.
+#[cfg(unix)]
+fn session_is_empty(recorded: u32) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|text| text.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        };
+        let Some(tail) = stat.rsplit(')').next() else {
+            return false;
+        };
+        let fields: Vec<&str> = tail.split_whitespace().collect();
+        // state(0) ppid(1) pgrp(2) session(3)
+        if fields.len() <= 3 {
+            return false;
+        }
+        if fields[3].parse::<u32>().ok() == Some(recorded) && fields.first() != Some(&"Z") {
+            return false;
+        }
+    }
+    true
+}
+
+/// The session the stale record names.
+#[cfg(unix)]
+fn recorded_session(kept: &Value) -> u32 {
+    u32::try_from(
+        kept["containment"]["id"]
+            .as_u64()
+            .expect("the record names its session"),
+    )
+    .expect("the session id fits a u32")
+}
+
+/// Wait, bounded, until the session the stale record names has no live
+/// process. POSIX only: a worker there is in no job; it follows its host
+/// out when its stdin closes, and that takes a moment.
+#[cfg(unix)]
+fn wait_session_empty(kept: &Value, timeout: Duration) -> bool {
+    let recorded = recorded_session(kept);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if session_is_empty(recorded) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// A discovery-only session never starts a worker. The client ends it hard.
 /// The record stays and says so, and the next start recovers it alone.
+///
+/// What the recovery rests on is decided by the platform; see
+/// `expect_recovery_evidence`. Either way the evidence names the previous
+/// host and no worker, the recovered session is a full one whose tool call
+/// starts its own worker, and its clean exit releases the record.
 fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), String> {
     let home = case_dir("discovery-recover");
     let python = stand_in_interpreter();
@@ -2053,6 +2278,14 @@ fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), Strin
         kept["launch"]["phase"] == json!("discovery") && kept["state"] == json!("active"),
         &format!("the kept record does not say that no worker started: {kept}"),
     )?;
+    // A discovery-only host started no worker, so its session is empty as
+    // soon as the host is gone; the control still proves it before relying
+    // on it.
+    #[cfg(unix)]
+    expect(
+        wait_session_empty(&kept, Duration::from_secs(10)),
+        "the session of the discovery-only host could not be proven empty in time",
+    )?;
 
     let (mut second, trace) = spawn_launcher(&home, &settings, &[]);
     let reply = initialize(&mut second, 1);
@@ -2063,10 +2296,13 @@ fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), Strin
     let record = live_record(&home);
     let recovered = &record["recovered_from"];
     expect(
-        recovered["cleanup"]["launch_phase"] == json!("discovery")
-            && recovered["cleanup"]["descendants"]["unavailable"]
-                == json!("the recorded containment cannot be read after the host exited"),
-        &format!("the recovery evidence does not name the phase and the gap: {record}"),
+        recovered["pid"] == kept["pid"],
+        &format!("the recovery evidence names another host: {record}"),
+    )?;
+    expect_recovery_evidence(&recovered["cleanup"], Some("discovery"))?;
+    expect(
+        recovered["cleanup"]["owned_processes"] == json!([]),
+        &format!("a discovery-only host recorded no worker, yet one is listed: {record}"),
     )?;
     // The recovered session is a full one: a tool call starts its worker.
     let answer = call_stand_in_tool(&mut second, 3);
@@ -2077,6 +2313,10 @@ fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), Strin
     let (code, stderr) = second.finish(Duration::from_secs(15));
     expect(code == 0, &format!("exit {code}: {stderr}"))?;
     expect(
+        !lock_path(&home).exists(),
+        "the recovered session left its record behind after a clean exit",
+    )?;
+    expect(
         trace_events(&trace)
             .iter()
             .any(|(event, facts)| event == "manifest_cache" && facts == "state=hit"),
@@ -2084,9 +2324,18 @@ fn a_discovery_only_session_is_recovered_after_a_hard_kill() -> Result<(), Strin
     )
 }
 
-/// A session that recorded a worker is ended hard. The next start recovers
-/// the record on the contract: the worker tree was in the shim's
-/// kill-on-close job, the worker is gone, and no child of the host remains.
+/// A session that recorded a worker is ended hard. Once no process of that
+/// host is left, the next start recovers the record: the evidence names the
+/// worker that went with it, and the recovered session is a full one whose
+/// own worker serves and whose clean exit releases the record.
+///
+/// On Windows the worker tree was in the shim's kill-on-close job and is
+/// gone with the host, so the recovery rests on the launch-phase contract.
+/// On POSIX the worker is in no job: it follows its host out when its stdin
+/// closes, the session stays readable, and the kernel membership decides
+/// the recovery. The control waits, bounded, until the session is empty
+/// before it starts the next session, so that what it asserts is the
+/// recovery of a session whose members are gone.
 fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), String> {
     let home = case_dir("worker-hard-kill");
     let python = stand_in_interpreter();
@@ -2104,6 +2353,11 @@ fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), Str
         kept["launch"]["phase"] == json!("worker") && kept["state"] == json!("active"),
         &format!("the kept record does not say that a worker started: {kept}"),
     )?;
+    #[cfg(unix)]
+    expect(
+        wait_session_empty(&kept, Duration::from_secs(10)),
+        "the session of the previous host could not be proven empty in time",
+    )?;
 
     let (mut second, trace) = spawn_launcher(&home, &settings, &[]);
     let reply = initialize(&mut second, 1);
@@ -2111,13 +2365,14 @@ fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), Str
         reply["result"] == stand_in_initialize_result(),
         &format!("the next start did not recover the worker record: {reply}"),
     )?;
-    let cleanup = &live_record(&home)["recovered_from"]["cleanup"];
+    let record = live_record(&home);
+    let recovered = &record["recovered_from"];
     expect(
-        cleanup["launch_phase"] == json!("worker")
-            && cleanup["basis"] == json!("launch_phase_contract")
-            && cleanup["contract"]["decision"] == json!("caller decision 2026-12-01, option A"),
-        &format!("the recovery evidence does not name the contract: {cleanup}"),
+        recovered["pid"] == kept["pid"],
+        &format!("the recovery evidence names another host: {record}"),
     )?;
+    expect_recovery_evidence(&recovered["cleanup"], Some("worker"))?;
+    expect_recorded_worker_gone(&recovered["cleanup"], &kept)?;
     // The recovered session is a full one: its own worker starts and serves.
     let answer = call_stand_in_tool(&mut second, 3);
     expect(
@@ -2127,6 +2382,10 @@ fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), Str
     let (code, stderr) = second.finish(Duration::from_secs(15));
     expect(code == 0, &format!("exit {code}: {stderr}"))?;
     expect(
+        !lock_path(&home).exists(),
+        "the recovered session left its record behind after a clean exit",
+    )?;
+    expect(
         trace_events(&trace)
             .iter()
             .any(|(event, facts)| event == "manifest_cross_check" && facts.contains("agrees=true")),
@@ -2135,7 +2394,16 @@ fn a_worker_session_killed_hard_is_recovered_on_the_contract() -> Result<(), Str
 }
 
 /// A record written before the phase was recorded says nothing about what
-/// the host started. It keeps the operator flow, as before.
+/// the host started, so it cannot carry the launch-phase contract.
+///
+/// On Windows the host's job died with its only handle: nothing can prove
+/// that the host left nothing, so the record keeps the operator flow, as
+/// before: the next start refuses and leaves the record as it found it. On
+/// POSIX the session is still readable: once it has no live process any
+/// more, the kernel membership proves the cleanup, and the record is
+/// recovered like any other whose containment can be read. The control
+/// waits, bounded, until the session is empty, and asserts the recovery
+/// only there.
 fn a_record_without_a_phase_keeps_the_operator_flow() -> Result<(), String> {
     let home = case_dir("no-phase");
     let python = stand_in_interpreter();
@@ -2154,16 +2422,62 @@ fn a_record_without_a_phase_keeps_the_operator_flow() -> Result<(), String> {
     kept.as_object_mut()
         .expect("the record is a JSON object")
         .remove("launch");
-    std::fs::write(&path, serde_json::to_vec_pretty(&kept).expect("record")).expect("write record");
+    let bytes = serde_json::to_vec_pretty(&kept).expect("record");
+    std::fs::write(&path, &bytes).expect("write record");
+
+    // POSIX: the worker of the previous host is in no job; prove first that
+    // it is gone, so that what is asserted below is the recovery of a
+    // session whose members disappeared.
+    #[cfg(unix)]
+    expect(
+        wait_session_empty(&kept, Duration::from_secs(10)),
+        "the session of the previous host could not be proven empty in time",
+    )?;
 
     let (mut second, _) = spawn_launcher(&home, &settings, &[]);
-    let (code, stderr) = second.finish(Duration::from_secs(15));
-    expect(
-        code == 2 && stderr.contains("admission_state_uncertain"),
-        &format!("expected the operator flow with exit 2, got {code}: {stderr}"),
-    )?;
-    expect(
-        !live_record(&home).get("launch").is_some(),
-        "the record was kept as it was",
-    )
+    #[cfg(windows)]
+    {
+        let (code, stderr) = second.finish(Duration::from_secs(15));
+        expect(
+            code == 2 && stderr.contains("admission_state_uncertain"),
+            &format!("expected the operator flow with exit 2, got {code}: {stderr}"),
+        )?;
+        expect(
+            !live_record(&home).get("launch").is_some(),
+            "the record was kept as it was",
+        )?;
+        expect(
+            std::fs::read(&path).expect("record") == bytes,
+            "the record was kept as it was, byte for byte",
+        )?;
+    }
+    #[cfg(unix)]
+    {
+        let reply = initialize(&mut second, 1);
+        expect(
+            reply["result"] == stand_in_initialize_result(),
+            &format!("a record without a phase was not recovered from an empty session: {reply}"),
+        )?;
+        let record = live_record(&home);
+        let recovered = &record["recovered_from"];
+        expect(
+            recovered["pid"] == kept["pid"],
+            &format!("the recovery evidence names another host: {record}"),
+        )?;
+        expect_recovery_evidence(&recovered["cleanup"], None)?;
+        expect_recorded_worker_gone(&recovered["cleanup"], &kept)?;
+        // The recovered session is a full one: a tool call starts its worker.
+        let answer = call_stand_in_tool(&mut second, 3);
+        expect(
+            answer["result"]["served_by"] == json!("worker"),
+            &format!("the recovered session did not serve a tool call: {answer}"),
+        )?;
+        let (code, stderr) = second.finish(Duration::from_secs(15));
+        expect(code == 0, &format!("exit {code}: {stderr}"))?;
+        expect(
+            !lock_path(&home).exists(),
+            "the recovered session left its record behind after a clean exit",
+        )?;
+    }
+    Ok(())
 }

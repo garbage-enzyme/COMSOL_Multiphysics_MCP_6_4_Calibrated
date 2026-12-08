@@ -5,7 +5,10 @@ solver-free startup scenarios of the plan. Every check is an explicit oracle
 over observed behavior: exit code, the refusal reason code printed by the
 entry point, the admission record (owner PID, birth identity, recovery
 evidence), process liveness, and a sentinel worker that would leave a marker
-file if any forbidden worker were created. No check reads source text.
+file if any forbidden worker were created. No check reads source text. Where
+a worker is the legitimate fallback of a session, the launch binding names
+the marked fallback responder instead: every reply it serves carries a name
+that no manifest recorded earlier can contain.
 
 Usage:
     python startup_conflict_probe.py --shim <comsol-mcp-shim.exe>
@@ -18,6 +21,7 @@ import argparse
 import hashlib
 import importlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -32,6 +36,79 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sp = importlib.import_module("shim_probe_support")
 
 TIMEOUT_EXIT = 60.0
+
+# The name the marked fallback responder puts on everything it serves.
+FALLBACK_MARK = "startup-probe-fallback"
+
+# A worker command the probe can recognise. The shim serves any worker its
+# launch binding names, so this one answers JSON-RPC like a server and marks
+# every reply. A reply carrying the mark was served for this session; it did
+# not come from a file recorded earlier.
+FALLBACK_RESPONDER = (
+    "import json, sys\n"
+    "while True:\n"
+    "    line = sys.stdin.readline()\n"
+    "    if not line:\n"
+    "        break\n"
+    "    message = json.loads(line) if line.strip() else None\n"
+    '    if message is None or "id" not in message:\n'
+    "        continue  # a notification expects no reply\n"
+    '    if message.get("method") == "initialize":\n'
+    "        result = {\n"
+    '            "protocolVersion": (message.get("params") or {}).get("protocolVersion"),\n'
+    '            "capabilities": {},\n'
+    '            "serverInfo": {"name": __MARK__, "version": "0.0.0"},\n'
+    '            "instructions": "the marked fallback responder of the startup-conflict probe",\n'
+    "        }\n"
+    "    else:\n"
+    '        result = {"served_by": __MARK__, "method": message.get("method")}\n'
+    '    reply = {"jsonrpc": "2.0", "id": message["id"], "result": result}\n'
+    '    sys.stdout.write(json.dumps(reply) + "\\n")\n'
+    "    sys.stdout.flush()\n"
+).replace("__MARK__", repr(FALLBACK_MARK))
+
+
+def behind(pid: object, launcher_pid: int) -> bool:
+    """Whether ``pid`` is a process the launcher started, directly or through
+    the interpreters a venv launcher starts."""
+    import psutil
+
+    if not isinstance(pid, int):
+        return False
+    try:
+        ancestors = [process.pid for process in psutil.Process(pid).parents()]
+    except psutil.Error:
+        return False
+    return launcher_pid in ancestors[:3]
+
+
+def restates_the_same_instant(recorded: object, restated: object) -> bool:
+    """Whether ``restated`` names the instant ``recorded`` does, as binary64.
+
+    The launcher reads a record through a float parser that rounds twice, so
+    the evidence can restate a birth time one double ulp away from the
+    record. Measured with the serde_json the shim locks (1.0.154, default
+    features): 1796664140.9777145 comes back as 1796664140.9777143. Over two
+    million instants sampled between 2005 and 2039, the two roundings were
+    never more than one ulp from the correctly rounded value. A correct
+    restatement is therefore the recorded number itself or its neighbour on
+    either side, and nothing else: half a millisecond is 2097 ulp away at
+    this magnitude, and a value that is not a finite number names no instant.
+    """
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float))
+        for value in (recorded, restated)
+    ):
+        return False
+    first = float(recorded)
+    second = float(restated)
+    if not (math.isfinite(first) and math.isfinite(second)):
+        return False
+    return second in (
+        first,
+        math.nextafter(first, math.inf),
+        math.nextafter(first, -math.inf),
+    )
 
 
 class Probe:
@@ -68,6 +145,45 @@ class Probe:
             f"open(r'{marker}', 'w').write('started')",
         ]
         return json.dumps(argv), marker
+
+    def fallback_responder(self, directory: Path) -> str:
+        """The launch binding of the marked fallback responder."""
+        script = directory / "fallback_responder.py"
+        script.write_text(FALLBACK_RESPONDER, encoding="utf-8")
+        return json.dumps([str(self.python), str(script)])
+
+    def initialize_session(self, host: sp.Host, timeout: float = 180.0) -> dict[str, Any]:
+        """Send initialize the way a client does; return what is seen of the reply.
+
+        A session is served when the reply carries a result. Whatever else
+        came back instead, an error or a line that is not a reply, is kept
+        with it, so that a session that did not serve can be read about in
+        the record of the run.
+        """
+        reply = host.request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "startup-probe", "version": "1"},
+                },
+            },
+            timeout,
+        )
+        host.notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        reply = reply if isinstance(reply, dict) else {}
+        error = reply.get("error")
+        result = reply.get("result")
+        return {
+            "served": isinstance(result, dict),
+            "reply_id": reply.get("id"),
+            "reply_keys": sorted(reply),
+            "error": error if isinstance(error, dict) else None,
+            "server_info": result.get("serverInfo") if isinstance(result, dict) else None,
+        }
 
     def env(self, settings: Path, *, child: str | None = None, **extra: str) -> dict[str, str]:
         environment = sp.base_environment()
@@ -122,15 +238,72 @@ class Probe:
             and not observed["lock_present"],
             observed,
         )
+
+        # Transport "python" makes the shim a dispatcher of the Python server,
+        # not a shim with a transport of its own to mismatch. Without an
+        # interpreter it refuses before it starts anything or touches the
+        # runtime directory, whatever worker command the binding names.
+        directory = self.directory("case01-dispatch-unconfigured")
+        runtime = directory / "runtime"
         settings = self.settings(directory / "python-settings.json", "python", runtime)
         child, marker = self.sentinel(directory)
         host = self.shim_host(self.env(settings, child=child), directory / "shim.log")
         observed = self.refused(host, runtime, marker)
+        observed["runtime_created"] = runtime.exists()
+        observed["names_the_setting"] = (
+            "settings.python.executable" in host.stderr() and str(settings) in host.stderr()
+        )
         self.check(
-            "case01.shim_with_python_settings_refused",
+            "case01.shim_dispatch_without_an_interpreter_refuses",
             observed["exit_code"] == 2
-            and observed["reason_code"] == "transport_mode_mismatch"
+            and observed["reason_code"] == "python_executable_missing"
+            and observed["names_the_setting"]
             and not observed["lock_present"]
+            and not observed["runtime_created"]
+            and not observed["forbidden_worker_started"],
+            observed,
+        )
+
+        # With the interpreter the settings name, the shim hands the session to
+        # the real Python server and stays out of it: the server's own
+        # admission record sits behind the launcher, its replies and its exit
+        # code come through, and the shim starts no worker of its own.
+        directory = self.directory("case01-dispatch-configured")
+        runtime = directory / "runtime"
+        settings = directory / "python-settings.json"
+        document = sp.settings_document(transport="python", runtime=runtime)
+        document["schema_version"] = "1.5.0"
+        document["python"] = {"executable": str(self.python)}
+        sp.write_settings(settings, document)
+        child, marker = self.sentinel(directory)
+        host = self.shim_host(self.env(settings, child=child), directory / "shim.log")
+        lock = sp.wait_for_lock(runtime)
+        owner = (lock or {}).get("pid")
+        # Read while the server is alive: its ancestry is gone with it.
+        behind_launcher = bool(lock) and owner != host.pid and behind(owner, host.pid)
+        hello = self.initialize_session(host)
+        listed = host.request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, timeout=120)
+        code = host.close()
+        observed = {
+            "owner_pid": owner,
+            "launcher_pid": host.pid,
+            "owner_behind_the_launcher": behind_launcher,
+            "transport_mode": (lock or {}).get("transport_mode"),
+            "served": hello["served"],
+            "initialize": hello,
+            "tools_listed": isinstance(((listed or {}).get("result") or {}).get("tools"), list),
+            "exit_code": code,
+            "lock_present_after_eof": (runtime / sp.LOCK_NAME).exists(),
+            "forbidden_worker_started": marker.exists(),
+        }
+        self.check(
+            "case01.shim_dispatches_to_the_configured_python",
+            observed["owner_behind_the_launcher"]
+            and observed["transport_mode"] == "python"
+            and observed["served"]
+            and observed["tools_listed"]
+            and code == 0
+            and not observed["lock_present_after_eof"]
             and not observed["forbidden_worker_started"],
             observed,
         )
@@ -1629,12 +1802,73 @@ class Probe:
         document = json.loads(settings.read_text(encoding="utf-8"))
         document["discovery"] = {"pagination_enabled": False}
         sp.write_settings(settings, document)
+        before = manifest.read_bytes()
+
+        # The settings changed, so the manifest the environment names is bound
+        # to other bytes. The launcher never writes that file and does not
+        # answer from it. With a worker command configured the worker answers
+        # the session: its replies carry the fallback responder's mark.
+        environment = self.env(
+            settings,
+            child=self.fallback_responder(directory),
+            COMSOL_MCP_DISCOVERY_MANIFEST=str(manifest),
+        )
         host = self.shim_host(environment, directory / "stale.log")
-        observed = self.refused(host, runtime, marker)
+        sp.wait_for_owner(runtime, host)
+        hello = host.request(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "startup-probe", "version": "1"},
+                },
+            },
+            timeout=60,
+        )
+        listed = host.request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, timeout=60)
+        code = host.close()
+        stderr = host.stderr()
+        observed = {
+            "initialize_server": ((hello or {}).get("result") or {}).get("serverInfo"),
+            "tools_list_served_by": ((listed or {}).get("result") or {}).get("served_by"),
+            "exit_code": code,
+            "manifest_unchanged": manifest.read_bytes() == before,
+            "stale_manifest_noted": "[manifest_stale]" in stderr
+            and "it was not used" in stderr
+            and str(manifest) in stderr,
+            "lock_present_after_eof": (runtime / sp.LOCK_NAME).exists(),
+            "forbidden_worker_started": marker.exists(),
+        }
         self.check(
-            "case08.changed_settings_invalidate_the_manifest",
+            "case08.stale_manifest_is_left_alone_and_the_fallback_answers",
+            (observed["initialize_server"] or {}).get("name") == FALLBACK_MARK
+            and observed["tools_list_served_by"] == FALLBACK_MARK
+            and observed["stale_manifest_noted"]
+            and observed["manifest_unchanged"]
+            and code == 0
+            and not observed["lock_present_after_eof"]
+            and not observed["forbidden_worker_started"],
+            observed,
+        )
+
+        # With no interpreter and no worker command nothing could answer for a
+        # stale manifest. The launcher refuses, says which setting changes
+        # that, and still leaves the named file alone.
+        environment = self.env(settings, COMSOL_MCP_DISCOVERY_MANIFEST=str(manifest))
+        host = self.shim_host(environment, directory / "stale-nothing.log")
+        observed = self.refused(host, runtime, marker)
+        stderr = host.stderr()
+        observed["names_the_setting"] = "Set the Python interpreter" in stderr
+        observed["manifest_unchanged"] = manifest.read_bytes() == before
+        self.check(
+            "case08.stale_manifest_with_nothing_to_answer_refuses",
             observed["exit_code"] == 2
             and observed["reason_code"] == "manifest_stale"
+            and observed["names_the_setting"]
+            and observed["manifest_unchanged"]
             and not observed["lock_present"]
             and not observed["forbidden_worker_started"],
             observed,
@@ -1793,43 +2027,22 @@ class Probe:
                 },
             )
 
-        directory = self.directory("case10-shim")
-        runtime = directory / "runtime"
-        settings = self.settings(directory / "settings.json", "shim", runtime)
-        crashed = self.shim_host(
-            self.env(settings, child=self.real_worker()), directory / "crashed.log"
-        )
-        sp.wait_for_lock(runtime)
-        served = crashed.initialize(timeout=180)
-        lock = sp.read_lock(runtime)[0] or {}
-        workers = lock.get("owned_processes") or []
-        worker_pid = workers[0]["pid"] if workers else None
-        crashed.process.kill()  # TerminateProcess: no cleanup code runs in the shim.
-        crashed.wait_exit(30)
-        deadline = time.time() + 15
-        while worker_pid and psutil.pid_exists(worker_pid) and time.time() < deadline:
-            time.sleep(0.1)
-        worker_gone = worker_pid is not None and not psutil.pid_exists(worker_pid)
-        stale_kept = (runtime / sp.LOCK_NAME).exists()
-        restarted = self.shim_host(
-            self.env(settings, child=self.real_worker()), directory / "restarted.log"
-        )
+        crashed = self.crash_shim_session("case10-shim")
         if os.name == "nt":
-            # WIN-CONTAIN-01: same as the python row above.
-            refused = self.refused(restarted, runtime, None)
-            refused["lock_bytes_unchanged"] = (runtime / sp.LOCK_NAME).exists()
-            self.check(
-                "case10.shim_crash_kills_contained_worker_then_verified_recovery",
-                served
-                and worker_gone
-                and stale_kept
-                and refused["exit_code"] == 2
-                and refused["reason_code"] == "admission_state_uncertain"
-                and "containment cannot be read" in refused["stderr_tail"]
-                and refused["lock_bytes_unchanged"],
-                {"served": served, "worker_gone": worker_gone, "refused": refused},
-            )
+            # The crashed host held the only handle of its job, so its kernel
+            # membership cannot be read back. The record decides what the next
+            # start may rest on.
+            self.case10_windows_recovery(crashed)
             return
+        runtime = crashed["runtime"]
+        settings = crashed["settings"]
+        served = crashed["served"]
+        worker_pid = crashed["worker_pid"]
+        worker_gone = crashed["worker_gone"]
+        stale_kept = crashed["stale_kept"]
+        restarted = self.shim_host(
+            self.env(settings, child=self.real_worker()), runtime.parent / "restarted.log"
+        )
         deadline = time.time() + TIMEOUT_EXIT
         relock = None
         while time.time() < deadline:
@@ -1848,7 +2061,7 @@ class Probe:
             and worker_gone
             and stale_kept
             and (relock or {}).get("pid") == restarted.pid
-            and recovered.get("pid") == crashed.pid
+            and recovered.get("pid") == crashed["crashed_pid"]
             and any(item.get("pid") == worker_pid for item in owned)
             and code == 0,
             {
@@ -1860,6 +2073,199 @@ class Probe:
                 "restart_exit": code,
                 "restart_stderr": restarted.stderr()[-400:],
             },
+        )
+
+    def crash_shim_session(self, name: str) -> dict[str, Any]:
+        """A shim session with a real worker, ended the way a client crash ends it.
+
+        Returns what was observed around the crash: the record as it stood
+        while the session served, whether the worker went with its host, and
+        whether the record is still there, unchanged.
+        """
+        import psutil
+
+        directory = self.directory(name)
+        runtime = directory / "runtime"
+        settings = self.settings(directory / "settings.json", "shim", runtime)
+        crashed = self.shim_host(
+            self.env(settings, child=self.real_worker()), directory / "crashed.log"
+        )
+        sp.wait_for_lock(runtime)
+        hello = self.initialize_session(crashed)
+        lock, stale = sp.read_lock(runtime)
+        workers = (lock or {}).get("owned_processes") or []
+        worker_pid = workers[0]["pid"] if workers else None
+        crashed.process.kill()  # TerminateProcess: no cleanup code runs in the shim.
+        crashed.wait_exit(30)
+        deadline = time.time() + 15
+        while worker_pid and psutil.pid_exists(worker_pid) and time.time() < deadline:
+            time.sleep(0.1)
+        return {
+            "runtime": runtime,
+            "settings": settings,
+            "record": lock or {},
+            "crashed_pid": crashed.pid,
+            "served": hello["served"],
+            "first_initialize": hello,
+            "worker_pid": worker_pid,
+            "worker_gone": worker_pid is not None and not psutil.pid_exists(worker_pid),
+            "stale_kept": (runtime / sp.LOCK_NAME).exists(),
+            "stale_unchanged": bool(stale) and sp.read_lock(runtime)[1] == stale,
+        }
+
+    def case10_windows_recovery(self, crashed: dict[str, Any]) -> None:
+        """The Windows rows for a shim session that a client ended hard.
+
+        The crashed host held the only handle of its job, so its kernel
+        membership cannot be read back. The record decides what the next start
+        may rest on.
+        """
+        runtime = crashed["runtime"]
+        kept = crashed["record"]
+        birth = kept.get("process_create_time")
+
+        # With the launch phase the record says what the host started (caller
+        # decision 2026-12-01, option A). The next start takes the record over
+        # on that contract. Its evidence names the previous host by pid and
+        # birth time, the worker that went with it, and the basis; the
+        # recovered session serves a client and unlocks on EOF.
+        restarted = self.shim_host(
+            self.env(crashed["settings"], child=self.real_worker()),
+            runtime.parent / "restarted.log",
+        )
+        relock = sp.wait_for_owner(runtime, restarted, timeout=TIMEOUT_EXIT) or {}
+        owned = sp.lock_owned_by(relock, restarted)
+        recovered = relock.get("recovered_from") or {}
+        restated = recovered.get("process_create_time")
+        cleanup = recovered.get("cleanup") or {}
+        descendants = cleanup.get("descendants") or {}
+        served = self.initialize_session(restarted) if owned else {"served": False}
+        code = restarted.close()
+        # Both numbers and their difference are kept. The comparison is the
+        # one restates_the_same_instant names; the last row of this method
+        # checks it on fixed inputs.
+        same_birth = restates_the_same_instant(birth, restated)
+        observed = {
+            "first_session_served": crashed["served"],
+            "first_initialize": crashed["first_initialize"],
+            "crashed_pid": crashed["crashed_pid"],
+            "kept_pid": kept.get("pid"),
+            "kept_process_create_time": birth,
+            "restated_process_create_time": restated,
+            "birth_time_difference_ticks": (
+                round((restated - birth) * 1e7, 3)
+                if isinstance(birth, float) and isinstance(restated, float)
+                else None
+            ),
+            "same_birth_time": same_birth,
+            "worker_pid": crashed["worker_pid"],
+            "worker_gone": crashed["worker_gone"],
+            "stale_unchanged": crashed["stale_unchanged"],
+            "kept_phase": (kept.get("launch") or {}).get("phase"),
+            "restarted_owner": owned,
+            "restarted_state": relock.get("state"),
+            "restarted_phase": (relock.get("launch") or {}).get("phase"),
+            "restarted_served_initialize": served["served"],
+            "restarted_initialize": served,
+            "recovered_from": recovered,
+            "restarted_exit": code,
+            "lock_present_after_eof": (runtime / sp.LOCK_NAME).exists(),
+            "restart_stderr": restarted.stderr()[-400:],
+        }
+        self.check(
+            "case10.shim_crash_then_recovery_on_the_contract",
+            crashed["served"]
+            and crashed["worker_gone"]
+            and crashed["stale_unchanged"]
+            and observed["kept_phase"] == "worker"
+            and owned
+            and recovered.get("pid") == crashed["crashed_pid"] == kept.get("pid")
+            and same_birth
+            and recovered.get("transport_mode") == "shim"
+            and any(
+                item.get("pid") == crashed["worker_pid"]
+                and item.get("role") == "worker"
+                and item.get("state") == "stale"
+                for item in cleanup.get("owned_processes") or []
+            )
+            and cleanup.get("launch_phase") == "worker"
+            and cleanup.get("basis") == "launch_phase_contract"
+            and (cleanup.get("contract") or {}).get("decision")
+            == "caller decision 2026-12-01, option A"
+            and descendants.get("live") == []
+            and bool(descendants.get("unavailable"))
+            and bool(descendants.get("not_machine_verified"))
+            and relock.get("state") == "active"
+            and (relock.get("launch") or {}).get("phase") == "discovery"
+            and served["served"]
+            and code == 0
+            and not observed["lock_present_after_eof"],
+            observed,
+        )
+
+        # A record from before the phase was recorded says nothing about what
+        # the host started. That evidence cannot be completed, so the next
+        # start keeps the strict refusal and the record as it found it.
+        no_phase = self.crash_shim_session("case10-shim-no-phase")
+        runtime = no_phase["runtime"]
+        record = dict(no_phase["record"])
+        record.pop("launch", None)
+        payload = sp.write_record(runtime, record)
+        restarted = self.shim_host(
+            self.env(no_phase["settings"], child=self.real_worker()),
+            runtime.parent / "restarted.log",
+        )
+        refused = self.refused(restarted, runtime, None)
+        refused["record_unchanged"] = sp.read_lock(runtime)[1] == payload
+        self.check(
+            "case10.shim_record_without_a_phase_keeps_the_operator_flow",
+            no_phase["served"]
+            and no_phase["worker_gone"]
+            and "launch" not in record
+            and refused["exit_code"] == 2
+            and refused["reason_code"] == "admission_state_uncertain"
+            and "containment cannot be read" in refused["stderr_tail"]
+            and "comsol_mcp.host_admission --show" in refused["stderr_tail"]
+            and refused["record_unchanged"],
+            {
+                "crashed_pid": no_phase["crashed_pid"],
+                "worker_pid": no_phase["worker_pid"],
+                "refused": refused,
+            },
+        )
+
+        # The comparison the first row of this method rests on, on the inputs
+        # that decide it: the same number, the one-ulp restatement that was
+        # measured, its neighbour on the other side, two ulp away, half a
+        # millisecond either way, and values that are not finite numbers.
+        measured = 1796664140.9777145
+        above = math.nextafter(measured, math.inf)
+        cases = {
+            "the_same_number": (measured, measured, True),
+            "measured_one_ulp_below": (measured, 1796664140.9777143, True),
+            "one_ulp_above": (measured, above, True),
+            "two_ulp_above": (measured, math.nextafter(above, math.inf), False),
+            "half_a_millisecond_later": (measured, measured + 0.0005, False),
+            "half_a_millisecond_earlier": (measured, measured - 0.0005, False),
+            "not_a_number": (measured, math.nan, False),
+            "positive_infinity": (measured, math.inf, False),
+            "negative_infinity": (measured, -math.inf, False),
+            "recorded_not_a_number": (math.nan, measured, False),
+            "recorded_not_a_number_type": (None, measured, False),
+            "restated_not_a_number_type": (measured, "1796664140.9777145", False),
+            "boolean": (measured, True, False),
+        }
+        observed = {
+            name: {
+                "accepted": restates_the_same_instant(*inputs),
+                "expected": expected,
+            }
+            for name, (*inputs, expected) in cases.items()
+        }
+        self.check(
+            "case10.same_instant_comparison",
+            all(item["accepted"] == item["expected"] for item in observed.values()),
+            observed,
         )
 
     # -- driver ------------------------------------------------------------
@@ -1900,6 +2306,7 @@ class Probe:
         return {
             "schema": "comsol_mcp.p06.startup_conflicts/2",
             "source": sp.source_identity(),
+            "probe_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "shim": self.binary,
             "platform": sys.platform,
             "duration_seconds": round(time.time() - started, 1),
