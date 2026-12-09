@@ -2335,6 +2335,7 @@ def main() -> int:
     results["work"] = str(work)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    sp.warn_unreadable_source(results["source"])
     print(json.dumps(results["checks"], indent=2))
     print(f"passed={results['passed']} {results['pass_count']}/{results['total_count']}")
     return 0 if results["passed"] else 1

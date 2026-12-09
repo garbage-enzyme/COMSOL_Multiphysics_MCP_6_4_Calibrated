@@ -369,20 +369,65 @@ def write_record(runtime: Path, record: dict[str, Any]) -> bytes:
 
 
 def source_identity() -> dict[str, Any]:
-    def git(*arguments: str) -> str:
-        return subprocess.run(  # noqa: S603 - fixed git argv
-            ["git", "-C", str(ROOT), *arguments],
-            capture_output=True,
-            text=True,
-            check=False,
-            creationflags=NO_WINDOW,
-        ).stdout.strip()
+    """The commit and the dirty paths of the tree this probe runs from.
 
-    return {
-        "head": git("rev-parse", "HEAD"),
-        "dirty_paths": [line for line in git("status", "--porcelain").splitlines() if line],
+    A source git cannot read is recorded as such and never as an empty
+    answer: ``readable`` is false, ``head`` and ``dirty_paths`` are null,
+    and ``error`` carries what git said. The failure used to be silent. A
+    worktree whose ``.git`` names a path of another system, read from WSL,
+    produced a record that looked like a clean tree at no commit.
+    """
+    unreadable: dict[str, Any] = {
+        "head": None,
+        "dirty_paths": None,
         "python": sys.executable,
+        "readable": False,
     }
+    try:
+        head = _git("rev-parse", "HEAD")
+        status = _git("status", "--porcelain")
+    except OSError as problem:  # git is missing or cannot be launched
+        return {**unreadable, "error": f"{type(problem).__name__}: {problem}".strip()[:600]}
+    failed = next((step for step in (head, status) if step.returncode != 0), None)
+    if failed is not None:
+        return {
+            **unreadable,
+            "error": (failed.stderr or failed.stdout).strip()[:600]
+            or f"git exited with {failed.returncode}",
+        }
+    return {
+        "head": head.stdout.strip(),
+        "dirty_paths": [line for line in status.stdout.splitlines() if line],
+        "python": sys.executable,
+        "readable": True,
+        "error": None,
+    }
+
+
+def _git(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - fixed git argv
+        ["git", "-C", str(ROOT), *arguments],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=NO_WINDOW,
+    )
+
+
+def warn_unreadable_source(source: dict[str, Any]) -> None:
+    """Say on stderr when the source of a record could not be read.
+
+    The record itself already says it; this line is for whoever reads the
+    console. The exit code of a probe does not change with it: its checks
+    observe the shim, and whether git could name the tree is recorded
+    beside them.
+    """
+    if not source.get("readable", True):
+        print(
+            f"warning: the source of this record could not be read: {source.get('error')}",
+            file=sys.stderr,
+        )
 
 
 def generate_manifest(python: Path, settings: Path, output: Path) -> subprocess.CompletedProcess:

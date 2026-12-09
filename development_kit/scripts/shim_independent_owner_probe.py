@@ -115,6 +115,7 @@ def main() -> int:
         **run(args.shim, args.python, work),
     }
     args.output.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    sp.warn_unreadable_source(result["source"])
     print(
         json.dumps(
             {k: result[k] for k in ("alive_before_shim_kill", "alive_after_shim_kill", "passed")}

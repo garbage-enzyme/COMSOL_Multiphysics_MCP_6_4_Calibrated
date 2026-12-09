@@ -307,6 +307,7 @@ def main() -> int:
     results["passed"] = all(checks.values())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
+    sp.warn_unreadable_source(results["source"])
     print(json.dumps(checks, indent=2))
     return 0 if results["passed"] else 1
 
