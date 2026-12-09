@@ -111,6 +111,42 @@ def restates_the_same_instant(recorded: object, restated: object) -> bool:
     )
 
 
+def session_is_empty(session: int) -> bool | None:
+    """Whether the kernel lists no live process in one session.
+
+    POSIX only. The record of a shim host names the session its host led
+    (``containment.id``), and a session stays readable after the host's
+    death: ``/proc`` answers for every process in it. A process that exited
+    but is not reaped yet is a zombie and does not count, and a process that
+    left the table while the table was being read is gone.
+
+    ``None`` when the table cannot be read, so that no caller takes an
+    unreadable table for an empty session.
+    """
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    wanted = str(session).encode("ascii")
+    for name in entries:
+        if not name.isascii() or not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as handle:
+                stat = handle.read()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        # state, ppid, pgrp and session follow the command in parentheses.
+        fields = stat.rsplit(b")", 1)[-1].split()
+        if len(fields) <= 3:
+            return None
+        if fields[3] == wanted and fields[0] != b"Z":
+            return False
+    return True
+
+
 class Probe:
     def __init__(self, shim: Path, python: Path, work: Path) -> None:
         self.shim = shim.resolve()
@@ -2074,6 +2110,7 @@ class Probe:
                 "restart_stderr": restarted.stderr()[-400:],
             },
         )
+        self.case10_posix_no_phase_recovery()
 
     def crash_shim_session(self, name: str) -> dict[str, Any]:
         """A shim session with a real worker, ended the way a client crash ends it.
@@ -2233,11 +2270,118 @@ class Probe:
                 "refused": refused,
             },
         )
+        self.same_instant_self_check()
 
-        # The comparison the first row of this method rests on, on the inputs
-        # that decide it: the same number, the one-ulp restatement that was
-        # measured, its neighbour on the other side, two ulp away, half a
-        # millisecond either way, and values that are not finite numbers.
+    def case10_posix_no_phase_recovery(self) -> None:
+        """The POSIX row for a record that names no phase.
+
+        The counterpart of the Windows row that keeps the operator flow. On
+        POSIX the session of the crashed host stays readable, so a record
+        without a phase is recovered like any other once the kernel reports
+        no live process in that session. The row proves the session empty
+        before it starts the next session, so that what it asserts is the
+        recovery of a session whose members are gone, and it ties together
+        the old record, the answer of the recovered session, and its exit.
+        """
+        no_phase = self.crash_shim_session("case10-shim-no-phase")
+        runtime = no_phase["runtime"]
+        kept = dict(no_phase["record"])
+        kept.pop("launch", None)
+        sp.write_record(runtime, kept)
+        session = (no_phase["record"].get("containment") or {}).get("id")
+        # The worker is in no job here: it follows its host out when its
+        # stdin closes, and that takes a moment. Prove the session empty
+        # first; a session that cannot be proven empty fails the row.
+        started = time.time()
+        emptied = session_is_empty(session) if isinstance(session, int) else None
+        while emptied is False and time.time() < started + TIMEOUT_EXIT:
+            time.sleep(0.1)
+            emptied = session_is_empty(session)
+        waited = round(time.time() - started, 3)
+        restarted = self.shim_host(
+            self.env(no_phase["settings"], child=self.real_worker()),
+            runtime.parent / "restarted.log",
+        )
+        relock = sp.wait_for_owner(runtime, restarted, timeout=TIMEOUT_EXIT) or {}
+        owned = sp.lock_owned_by(relock, restarted)
+        recovered = relock.get("recovered_from") or {}
+        birth = no_phase["record"].get("process_create_time")
+        restated = recovered.get("process_create_time")
+        cleanup = recovered.get("cleanup") or {}
+        descendants = cleanup.get("descendants") or {}
+        served = self.initialize_session(restarted) if owned else {"served": False}
+        code = restarted.close()
+        same_birth = restates_the_same_instant(birth, restated)
+        observed = {
+            "first_session_served": no_phase["served"],
+            "crashed_pid": no_phase["crashed_pid"],
+            "kept_pid": kept.get("pid"),
+            "kept_process_create_time": birth,
+            "restated_process_create_time": restated,
+            "birth_time_difference_ticks": (
+                round((restated - birth) * 1e7, 3)
+                if isinstance(birth, float) and isinstance(restated, float)
+                else None
+            ),
+            "same_birth_time": same_birth,
+            "worker_pid": no_phase["worker_pid"],
+            "worker_gone": no_phase["worker_gone"],
+            "recorded_session": session,
+            "session_proven_empty": emptied,
+            "seconds_waited_for_the_session": waited,
+            "kept_phase": (no_phase["record"].get("launch") or {}).get("phase"),
+            "restarted_owner": owned,
+            "restarted_state": relock.get("state"),
+            "restarted_phase": (relock.get("launch") or {}).get("phase"),
+            "restarted_served_initialize": served["served"],
+            "restarted_initialize": served,
+            "recovered_from": recovered,
+            "restarted_exit": code,
+            "lock_present_after_eof": (runtime / sp.LOCK_NAME).exists(),
+            "restart_stderr": restarted.stderr()[-400:],
+        }
+        self.check(
+            "case10.shim_record_without_a_phase_is_recovered_from_an_empty_session",
+            no_phase["served"]
+            and no_phase["worker_gone"]
+            and "launch" not in kept
+            and emptied is True
+            and owned
+            and recovered.get("pid") == no_phase["crashed_pid"] == kept.get("pid")
+            and same_birth
+            and recovered.get("transport_mode") == "shim"
+            and any(
+                item.get("pid") == no_phase["worker_pid"]
+                and item.get("role") == "worker"
+                and item.get("state") == "stale"
+                for item in cleanup.get("owned_processes") or []
+            )
+            and "launch_phase" not in cleanup
+            and "basis" not in cleanup
+            and "contract" not in cleanup
+            and descendants.get("scope") == "kernel membership of the recorded host containment"
+            and descendants.get("live") == []
+            and descendants.get("independent_owners") == []
+            and "unavailable" not in descendants
+            and "not_machine_verified" not in descendants
+            and (cleanup.get("listeners") or {}).get("method") == "owned_process_absence"
+            and (cleanup.get("solver_lease") or {}).get("state") == "absent"
+            and relock.get("state") == "active"
+            and (relock.get("launch") or {}).get("phase") == "discovery"
+            and served["served"]
+            and code == 0
+            and not observed["lock_present_after_eof"],
+            observed,
+        )
+        self.same_instant_self_check()
+
+    def same_instant_self_check(self) -> None:
+        """The comparison the recovery rows rest on, on fixed inputs.
+
+        The same number, the one-ulp restatement that was measured, its
+        neighbour on the other side, two ulp away, half a millisecond either
+        way, and values that are not finite numbers.
+        """
         measured = 1796664140.9777145
         above = math.nextafter(measured, math.inf)
         cases = {
